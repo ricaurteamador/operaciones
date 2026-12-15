@@ -61,8 +61,13 @@ let rT = null; function programarRender() { clearTimeout(rT); rT = setTimeout(re
 /* Acceso por asignación: cada proyecto guarda en "asignados" los correos de las personas programadas en él.
    Lo mantiene al día el administrador (automático); las reglas de la base de datos lo usan para mostrar a cada técnico solo sus proyectos. */
 let sT = null; function programarSync() { if (!esAdmin()) return; clearTimeout(sT); sT = setTimeout(sincronizarAsignados, 1500); }
+let calHecho = false;
 function sincronizarAsignados() {
   if (!esAdmin() || !S.listo) return;
+  if (!calHecho && S.data.actividades.size + S.data.proyectos.size > 0) { calHecho = true; // una vez por sesión: proyectos con días que aún no tienen bloque
+    const ops = [], dels = []; arr('proyectos').filter(p => p.estado === 'activo').forEach(p => { const c = opsCalendario(p); ops.push(...c.ops); dels.push(...c.borrar); });
+    if (ops.length) lote(ops).catch(e => console.warn('calendario', e)); dels.forEach(a => borrar('actividades', a.id).catch(() => {}));
+  }
   const m = new Map();
   arr('actividades').forEach(a => { if (!a.proyectoId || a.estado === 'cancelada') return; const s = m.get(a.proyectoId) || new Set(); (a.personas || []).forEach(e => e && s.add(String(e).toLowerCase())); m.set(a.proyectoId, s); });
   arr('proyectos').forEach(p => { const nuevo = [...(m.get(p.id) || [])].sort(), viejo = [...(p.asignados || [])].sort(); if (nuevo.join('|') !== viejo.join('|')) actualizar('proyectos', p.id, { asignados: nuevo }).catch(e => console.warn('asignados', e)); });
@@ -227,11 +232,12 @@ function vCalendario() {
     cells += `<div class="dia${d.getMonth() !== m - 1 ? ' fuera' : ''}${f === hoy() ? ' hoy' : ''}${fest || d.getDay() === 0 ? ' libre' : ''}" data-on="irDia" data-arg="${f}">
       <div class="num">${d.getDate()}</div>${fest ? `<div class="fest">${esc(fest)}</div>` : ''}
       <div class="eqs">${!L.esLaborable(f) ? '' : eqs.map((e, k) => { const a = acts.find(x => (x.recursos || []).includes(e.id)); return `<span class="eqd${a ? ' ocu' : ''}" title="${esc(e.nombre)}${a ? ': ' + esc(a.titulo) : ': libre'}">${'E' + (numNombre(e.nombre) ?? (k + 1))}</span>`; }).join('')}</div>
+      ${(() => { const ob = acts.filter(a => a.tipo === 'obra' && a.estado !== 'provisional'); return ob.slice(0, 3).map(a => { const pp = a.proyectoId && proy(a.proyectoId); return `<div class="blq${sinEquipo(a) ? ' sin-eq' : ''}" title="${esc(a.titulo)}${sinEquipo(a) ? ' · sin equipo' : ''}">${esc(pp ? pp.codigo : a.titulo)}</div>`; }).join('') + (ob.length > 3 ? `<div class="mini">+${ob.length - 3} más</div>` : ''); })()}
       ${yo ? `<div class="mini">Tú: ${yo}</div>` : ''}${prov ? `<div class="mini prov">${prov} por confirmar</div>` : ''}</div>`;
   }
   return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">${MESES[m - 1]} ${y}</h1></div>
   <div class="cal"><div class="cab">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">${cells}</div></div>
-  <p class="muted small">E1, E2… en azul = equipo ocupado ese día (el número es el del equipo). Toca un día para ver lo que está en ejecución.</p>`;
+  <p class="muted small">Bloques = días de cada proyecto (en amarillo, aún sin equipo; se asigna en Programación). E1, E2… en azul = equipo ocupado ese día. Toca un día para ver lo que está en ejecución.</p>`;
 }
 
 /* ================= FORMULARIO DE ACTIVIDAD ================= */
@@ -499,8 +505,49 @@ async function guardarProy(id) {
   const ops = [{ col: 'proyectos', obj: p }];
   if (!S.data.clientes.get(s)) ops.push({ col: 'clientes', obj: { id: s, sigla: s, nombre: s, zona: '', grupo: '' } });
   if (mods.length) ops.push(opModelos(mods));
-  closeModal(); await seguro(() => lote(ops), 'Proyecto guardado');
+  const cal = opsCalendario(p); ops.push(...cal.ops);
+  closeModal(); await seguro(() => lote(ops), cal.resumen ? 'Proyecto guardado · ' + cal.resumen : 'Proyecto guardado');
+  for (const a of cal.borrar) await borrar('actividades', a.id).catch(() => {});
   if (!id) ir('proyecto/' + p.id);
+}
+/* ---------- Días del proyecto → bloques en el calendario ----------
+   La fecha de inicio y los días estimados reservan la jornada completa en el calendario (sin equipo).
+   El equipo y el personal se asignan después, en Programación, antes de enviarla. Solo se tocan días de hoy en adelante. */
+function diasProyecto(p) {
+  if (!p.fechaInicio || !p.diasEstimados || p.estado === 'cancelado') return [];
+  const out = []; let d = L.esLaborable(p.fechaInicio) ? p.fechaInicio : L.siguienteLaborable(p.fechaInicio);
+  while (out.length < Number(p.diasEstimados)) { out.push(d); d = L.siguienteLaborable(d); }
+  return out;
+}
+function opsCalendario(p) {
+  const t = hoy(), dias = diasProyecto(p).filter(f => f >= t), ya = arr('actividades').filter(a => a.proyectoId === p.id && a.tipo === 'obra' && a.estado !== 'cancelada');
+  const nuevos = dias.filter(f => !ya.some(a => a.fecha === f)).map(f => { const j = L.jornada(f); return { col: 'actividades', obj: { id: uid('act'), tipo: 'obra', estado: 'confirmada', auto: true, titulo: p.codigo + ' · ' + (p.descripcion || p.tipo), fecha: f, inicio: j[0], fin: j[1], jornadaCompleta: true, recursos: [], personas: [], proyectoId: p.id, clienteSigla: p.sigla, lugar: p.lugar || '', instrucciones: '', creado: new Date().toISOString(), creadoPor: S.email } }; });
+  const borrar = ya.filter(a => a.fecha >= t && !dias.includes(a.fecha) && (a.auto || p.estado === 'cancelado'));
+  const resumen = [nuevos.length ? `${nuevos.length} día(s) reservados en el calendario` : '', borrar.length ? `${borrar.length} día(s) liberados` : ''].filter(Boolean).join(' · ');
+  return { ops: nuevos, borrar, resumen };
+}
+const sinEquipo = a => !(a.recursos || []).some(r => recTipo(r) === 'equipo') && !(a.personas || []).length;
+function editEquipo(aid) {
+  const a = S.data.actividades.get(aid); if (!a) return; const p = a.proyectoId ? proy(a.proyectoId) : null;
+  const eqs = recursos().filter(r => r.tipo === 'equipo'), eqAct = (a.recursos || []).find(r => recTipo(r) === 'equipo') || '';
+  const restantes = p ? arr('actividades').filter(x => x.proyectoId === p.id && x.tipo === 'obra' && x.fecha > a.fecha && x.estado !== 'cancelada').length : 0;
+  openModal(`<h2>Equipo de trabajo · ${esc(p ? p.codigo : a.titulo)}</h2><p class="small muted">${fechaLarga(a.fecha)} · ${a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin)}${p ? ' · ' + esc(cliNombre(p.sigla)) : ''}</p>
+  <label for="ee_eq">Equipo</label><select id="ee_eq"><option value="">— Sin equipo —</option>${eqs.map(e => `<option value="${e.id}"${e.id === eqAct ? ' selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>
+  <label>Personal</label>${chkPersonas(a.personas, 'ee_per')}
+  <label>Herramientas y carro</label>${chkRecursos((a.recursos || []).filter(r => recTipo(r) !== 'equipo'), 'ee_rec', ['vehiculo', 'herramienta'])}
+  <label for="ee_ins">Instrucciones para el equipo <small>(se ven en la programación)</small></label><textarea id="ee_ins" rows="2">${esc(a.instrucciones || '')}</textarea>
+  ${restantes ? `<label class="chk"><input type="checkbox" id="ee_todos"> Aplicar también a los ${restantes} día(s) siguientes del proyecto</label>` : ''}
+  <div id="ee_av"></div>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarEquipo" data-arg="${aid}">Guardar equipo</button></div>`, true);
+}
+async function guardarEquipo(aid) {
+  const a = S.data.actividades.get(aid), eq = $('#ee_eq').value, per = marcados('ee_per'), herr = marcados('ee_rec'), ins = $('#ee_ins').value.trim();
+  const todos = $('#ee_todos') && $('#ee_todos').checked;
+  const objetivo = [a, ...(todos ? arr('actividades').filter(x => x.proyectoId === a.proyectoId && x.tipo === 'obra' && x.fecha > a.fecha && x.estado !== 'cancelada') : [])];
+  const nuevos = objetivo.map(x => ({ ...x, recursos: [...(eq ? [eq] : []), ...herr], personas: per, instrucciones: ins, auto: false }));
+  const todas = arr('actividades'), choques = nuevos.map(x => ({ x, c: L.conflictos(x, todas.filter(o => !objetivo.some(y => y.id === o.id))) })).filter(z => z.c.length);
+  if (choques.length) { $('#ee_av').innerHTML = `<div class="aviso mal"><div><b>No se puede: hay cruces.</b>${choques.map(z => `<div>• ${fechaCorta(z.x.fecha)}: ${z.c.map(c => esc(c.act.titulo) + ' (' + [...c.recursos.map(recNombre), ...c.personas.map(persona)].map(esc).join(', ') + ')').join('; ')}</div>`).join('')}</div></div>`; return; }
+  closeModal(); await seguro(() => lote(nuevos.map(o => ({ col: 'actividades', obj: o }))), `Equipo asignado${nuevos.length > 1 ? ' en ' + nuevos.length + ' días' : ''}`);
 }
 /* ---------- Registro de campo: información levantada + fotos ---------- */
 const FT = { pid: null, lista: [], unsub: null, sel: [], cargando: 0 };
@@ -658,7 +705,7 @@ function vProyecto() {
   return `<a class="lnk" href="#proyectos">← Proyectos</a>
   <section class="p-head"><div><span class="codigo grande">${esc(p.codigo)}</span> <span class="tag">${esc(p.tipo)}</span>${cli.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}${p.estado !== 'activo' ? ` <span class="tag">${esc(p.estado)}</span>` : ''}
     <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
-    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><button class="btn p" data-on="programarObra" data-arg="${p.id}">${icon('cal')} Programar ejecución</button></div>` : ''}</section>
+    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
   ${adm ? `<p class="small muted acceso">Acceso del personal: ${(p.asignados || []).length ? (p.asignados || []).map(persona).map(esc).join(', ') : 'nadie todavía (se da al programar personas en el proyecto)'}</p>` : ''}
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
@@ -750,7 +797,7 @@ async function guardarMat(pid) {
 function contenidoDia(f) {
   return actsDia(f).filter(a => a.estado !== 'provisional' && a.tipo !== 'personal' && ((a.recursos || []).some(r => ['equipo', 'vehiculo'].includes(recTipo(r))) || (a.personas || []).length)).map(a => {
     const p = a.proyectoId && proy(a.proyectoId), cli = S.data.clientes.get(a.clienteSigla) || {};
-    return { hora: a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin), equipo: (a.recursos || []).filter(r => ['equipo', 'vehiculo'].includes(recTipo(r))).map(recNombre).join(' + '), personas: (a.personas || []).map(persona), tipo: L.TIPOS_ACT[a.tipo], titulo: a.titulo, codigo: p ? p.codigo : '', tipoProyecto: p ? p.tipo : '', cliente: a.clienteSigla ? cliNombre(a.clienteSigla) : '', zona: cli.zona ? L.ZONA_CORTA[cli.zona] : '', lugar: a.lugar || (p && p.lugar) || '', herramientas: (a.recursos || []).filter(r => recTipo(r) === 'herramienta').map(recNombre), material: p ? (p.materiales || []).map(m => ({ item: m.item, cantidad: (m.cantidad + ' ' + (m.unidad || '')).trim(), estado: m.estado || 'por comprar' })) : [], instrucciones: a.instrucciones || '', fueraHorario: !!a.fueraHorario };
+    return { aid: a.id, hora: a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin), equipo: (a.recursos || []).filter(r => ['equipo', 'vehiculo'].includes(recTipo(r))).map(recNombre).join(' + '), personas: (a.personas || []).map(persona), tipo: L.TIPOS_ACT[a.tipo], titulo: a.titulo, codigo: p ? p.codigo : '', tipoProyecto: p ? p.tipo : '', cliente: a.clienteSigla ? cliNombre(a.clienteSigla) : '', zona: cli.zona ? L.ZONA_CORTA[cli.zona] : '', lugar: a.lugar || (p && p.lugar) || '', herramientas: (a.recursos || []).filter(r => recTipo(r) === 'herramienta').map(recNombre), material: p ? (p.materiales || []).map(m => ({ item: m.item, cantidad: (m.cantidad + ' ' + (m.unidad || '')).trim(), estado: m.estado || 'por comprar' })) : [], instrucciones: a.instrucciones || '', fueraHorario: !!a.fueraHorario };
   });
 }
 function linkPublico() { const t = cfg('general').publicToken; return t ? new URL('e?' + t, location.href).href : ''; }
@@ -762,7 +809,8 @@ function vProgramacion() {
   ${adm ? `<div class="card pub"><div>${pub ? `<span class="tag ${cambios ? 'warn' : 'ok'}">${cambios ? 'Hay cambios sin publicar' : 'Publicada'}</span> <span class="small muted">${new Date(pub.publicado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</span>` : '<span class="tag warn">Sin publicar</span> <span class="small muted">Meta: 3:00 pm del día anterior</span>'}</div>
     <div class="fila-btn"><button class="btn p" data-on="publicarDia" data-arg="${f}">${pub ? 'Actualizar publicación' : 'Publicar'}</button>${link ? `<button class="btn" data-on="copiarLink">${icon('copy')} Copiar link</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensajeWA(f, items, link))}">${icon('wa')} Enviar por WhatsApp</a>` : ''}</div>
     ${link ? `<div class="small muted">Link para el equipo (no necesita cuenta): <span class="mono">${esc(link)}</span></div>` : ''}</div>` : ''}
-  ${items.length ? `<div class="grid-p">${items.map(cardProg).join('')}</div>` : '<p class="vacio">No hay actividades de equipos para este día.</p>'}`;
+  ${(() => { const sin = actsDia(f).filter(a => a.tipo === 'obra' && a.estado !== 'provisional' && sinEquipo(a)); return adm && sin.length ? `<section class="card sin-asignar"><h2>Falta asignar equipo <span class="tag warn">${sin.length}</span></h2><p class="small muted">Estos proyectos tienen este día reservado. Asigna el equipo y el personal antes de publicar.</p>${sin.map(a => { const pp = a.proyectoId && proy(a.proyectoId); return `<div class="item-r"><div><span class="codigo">${esc(pp ? pp.codigo : '')}</span> ${esc(pp ? (pp.descripcion || pp.tipo) : a.titulo)}<div class="small muted">${pp ? esc(cliNombre(pp.sigla)) : ''}${a.lugar ? ' · ' + esc(a.lugar) : ''}</div></div><button class="btn s p" data-on="editEquipo" data-arg="${a.id}">Asignar equipo</button></div>`; }).join('')}</section>` : ''; })()}
+  ${items.length ? `<div class="grid-p">${items.map(cardProg).join('')}</div>` : '<p class="vacio">No hay actividades con equipo asignado para este día.</p>'}`;
 }
 function cardProg(i) {
   return `<div class="card prog"><div class="p-top"><b class="eqn">${esc(i.equipo || 'Asignación')}</b><span class="tag">${esc(i.hora)}</span>${i.fueraHorario ? '<span class="tag warn">Fuera de horario</span>' : ''}</div>
@@ -772,10 +820,13 @@ function cardProg(i) {
   ${i.personas.length ? `<div class="small"><b>Personal:</b> ${i.personas.map(esc).join(', ')}</div>` : ''}
   ${i.herramientas.length ? `<div class="small"><b>Herramienta:</b> ${i.herramientas.map(esc).join(', ')}</div>` : ''}
   ${i.material.length ? `<div class="small"><b>Material:</b> ${i.material.map(m => esc(m.item) + ' (' + esc(m.cantidad) + ')').join(', ')}</div>` : ''}
-  ${i.instrucciones ? `<div class="instr">${esc(i.instrucciones)}</div>` : ''}</div>`;
+  ${i.instrucciones ? `<div class="instr">${esc(i.instrucciones)}</div>` : ''}
+  ${esAdmin() && i.aid ? `<div class="fila-btn"><button class="btn s" data-on="editEquipo" data-arg="${i.aid}">Cambiar equipo</button></div>` : ''}</div>`;
 }
 function mensajeWA(f, items, link) { return `*Programación ${fechaLarga(f)}*\n` + items.map(i => `\n• *${i.equipo || 'Asignación'}* (${i.hora}): ${i.codigo ? i.codigo + ' ' : ''}${i.titulo}${i.lugar ? '\n  ' + i.lugar : ''}`).join('') + `\n\nDetalle completo: ${link}`; }
 async function publicarDia(f) {
+  const sin = actsDia(f).filter(a => a.tipo === 'obra' && a.estado !== 'provisional' && sinEquipo(a));
+  if (sin.length && !confirm(`${sin.length} proyecto(s) de este día aún no tienen equipo asignado y no saldrán en la programación. ¿Publicar de todas formas?`)) return;
   let g = cfg('general');
   if (!g.publicToken) { g = { ...g, id: 'general', publicToken: tokenNuevo() }; await guardar('config', g); }
   const prev = cfg('publicacion').dias || {}, dias = {};
@@ -910,7 +961,7 @@ function asignadosProy(p) { return (p.asignados || []).map(persona); }
 function barra(v, cls) { return `<span class="bar-mini${cls ? ' ' + cls : ''}"><i style="width:${v}%"></i></span>`; }
 function vReporte() {
   const ps = arr('proyectos').filter(p => p.estado === 'activo').sort((a, b) => (atraso(b) ? 1 : 0) - (atraso(a) ? 1 : 0) || avanceGeneral(a) - avanceGeneral(b));
-  const prog = new Set(arr('actividades').filter(a => a.proyectoId && a.estado !== 'cancelada').map(a => a.proyectoId));
+  const prog = new Set(arr('actividades').filter(a => a.proyectoId && a.estado !== 'cancelada' && !sinEquipo(a)).map(a => a.proyectoId));
   const at = ps.filter(p => atraso(p)), sinProg = ps.filter(p => !prog.has(p.id)), prom = ps.length ? Math.round(ps.reduce((t, p) => t + avanceGeneral(p), 0) / ps.length) : 0;
   const cerrados = arr('proyectos').filter(p => p.estado === 'finalizado').length;
   const gente = arr('usuarios').filter(u => u.activo !== false && u.rol !== 'admin').map(u => {
@@ -920,9 +971,9 @@ function vReporte() {
     const ult = arr('eventos').filter(e => e.por === u.id).sort((a, b) => b.ts.localeCompare(a.ts))[0];
     return { u, mis, ck, regs, ult };
   }).sort((a, b) => b.mis.length - a.mis.length || (a.u.nombre || '').localeCompare(b.u.nombre || ''));
-  const estado = p => atraso(p) ? '<span class="tag mal">Atrasado</span>' : !prog.has(p.id) ? '<span class="tag warn">Sin programar</span>' : avanceGeneral(p) >= 100 ? '<span class="tag ok">Completo</span>' : '<span class="tag info">En curso</span>';
+  const estado = p => atraso(p) ? '<span class="tag mal">Atrasado</span>' : !prog.has(p.id) ? '<span class="tag warn">Sin equipo</span>' : avanceGeneral(p) >= 100 ? '<span class="tag ok">Completo</span>' : '<span class="tag info">En curso</span>';
   return `<div class="barra"><h1 class="tit-v">Reporte de avance</h1><span class="sp"></span><span class="small muted">${fechaLarga(hoy())}</span><button class="btn s" onclick="window.print()">Imprimir / PDF</button></div>
-  <div class="kpis"><div><b>${ps.length}</b><span>Proyectos activos</span></div><div><b>${prom}%</b><span>Avance promedio</span></div><div><b class="${at.length ? 'txt-mal' : ''}">${at.length}</b><span>Atrasados</span></div><div><b class="${sinProg.length ? 'txt-warn' : ''}">${sinProg.length}</b><span>Sin programar</span></div><div><b>${cerrados}</b><span>Finalizados</span></div></div>
+  <div class="kpis"><div><b>${ps.length}</b><span>Proyectos activos</span></div><div><b>${prom}%</b><span>Avance promedio</span></div><div><b class="${at.length ? 'txt-mal' : ''}">${at.length}</b><span>Atrasados</span></div><div><b class="${sinProg.length ? 'txt-warn' : ''}">${sinProg.length}</b><span>Sin equipo asignado</span></div><div><b>${cerrados}</b><span>Finalizados</span></div></div>
   <section class="card"><h2>Proyectos</h2>${ps.length ? `<div class="tabla-scroll"><table class="tabla-s rep"><tr><th>Proyecto</th><th>Avance general</th><th class="n">Checklist</th><th class="n">Etapas</th><th>Etapa actual</th><th class="n">Días</th><th>Personal</th><th>Estado</th></tr>
     ${ps.map(p => { const g = avanceGeneral(p), d = p.fechaInicio && p.fechaInicio <= hoy() ? L.diasLaborablesEntre(p.fechaInicio, hoy()) : 0; return `<tr data-on="irProyNov" data-arg="${p.id}" class="fila-link"><td><span class="codigo">${esc(p.codigo)}</span><div class="small muted">${esc(cliNombre(p.sigla))} · ${esc(p.tipo)}</div></td>
       <td>${barra(g, atraso(p) ? 'mal' : g >= 100 ? 'ok' : '')} <b>${g}%</b></td><td class="n">${avance(p)}%<div class="small muted">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</div></td><td class="n">${etapasPct(p)}%</td>
@@ -1046,7 +1097,7 @@ const H = {
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
-  editLista, guardarLista, guardarRegistro, verFoto, guardarTodo, verNovedades, movMaleta, guardarMovMaleta, histMaleta,
+  editLista, guardarLista, guardarRegistro, verFoto, guardarTodo, editEquipo, guardarEquipo, verNovedades, movMaleta, guardarMovMaleta, histMaleta,
   irProyNov: pid => { closeModal(); ir('proyecto/' + pid); },
   permisoAvisos: async () => { try { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Avisos activados en este dispositivo' : 'No se activaron los avisos', r === 'granted' ? '' : 'mal'); if (r === 'granted') notificar('IPSUPPORT', 'Así te llegarán las novedades del equipo.'); verNovedades(); } catch (e) { toast('Este navegador no permite avisos', 'mal'); } },
   quitarSel: i => { FT.sel.splice(Number(i), 1); render(); },
