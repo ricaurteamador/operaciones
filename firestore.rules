@@ -1,0 +1,32 @@
+rules_version = '2';
+// Reglas de seguridad de la base de datos. Cópialas en Firebase → Firestore → Reglas → Publicar.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function email() { return request.auth.token.email.lower(); }
+    function isBoot() { return signedIn() && email() == 'ricaurte.amador@gmail.com'; }
+    function perfil() { return get(/databases/$(database)/documents/usuarios/$(email())).data; }
+    function isMember() { return isBoot() || (signedIn() && exists(/databases/$(database)/documents/usuarios/$(email())) && perfil().activo == true); }
+    function isAdmin() { return isBoot() || (isMember() && perfil().rol == 'admin'); }
+
+    match /usuarios/{e}    { allow read: if isMember(); allow write: if isAdmin(); }
+    match /clientes/{id}   { allow read: if isMember(); allow write: if isAdmin(); }
+    match /recursos/{id}   { allow read: if isMember(); allow write: if isAdmin(); }
+    match /config/{id}     { allow read: if isMember(); allow write: if isAdmin(); }
+    match /actividades/{id}{ allow read: if isMember(); allow write: if isAdmin(); }
+    match /bandeja/{id}    { allow read, write: if isAdmin(); }
+
+    match /proyectos/{id} {
+      allow read: if isMember();
+      allow create, delete: if isAdmin();
+      // Líderes y técnicos solo pueden tocar el checklist, lo que falta y la bitácora.
+      allow update: if isAdmin() || (isMember() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checklist', 'faltantes', 'bitacora', 'actualizado', 'actualizadoPor']));
+      // Costos y proveedores: solo administradores.
+      match /privado/{doc} { allow read, write: if isAdmin(); }
+    }
+
+    // Programación pública: se lee con el link (sin cuenta), no se puede listar.
+    match /publico/{token} { allow get: if true; allow list: if false; allow write: if isAdmin(); }
+  }
+}

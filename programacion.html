@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15171D">
+<meta name="robots" content="noindex">
+<title>Programación · IPSUPPORT</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top"><div class="marca"><span class="nodo-m" aria-hidden="true"></span><div><b>IPSUPPORT</b><small>Programación del equipo</small></div></div></header>
+<div id="red" class="red" hidden>Sin conexión · mostrando la última versión guardada</div>
+<main id="app"><div class="centro"><div class="pulso"></div><p class="muted">Cargando programación…</p></div></main>
+<script type="module">
+import { CONFIG } from './config.js';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const token = new URLSearchParams(location.search).get('t') || '';
+const hoy = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+let sel = null, datos = null;
+async function cargar() {
+  $('#red').hidden = navigator.onLine;
+  if (!/^[a-z0-9]{16,40}$/.test(token)) return error('Este link no es válido. Pide el link actualizado a tu coordinador.');
+  try {
+    let doc;
+    if (CONFIG.firebase && CONFIG.firebase.projectId) {
+      const url = `https://firestore.googleapis.com/v1/projects/${CONFIG.firebase.projectId}/databases/(default)/documents/publico/${token}?key=${CONFIG.firebase.apiKey}`;
+      const r = await fetch(url, { cache: 'no-store' });
+      if (r.status === 404 || r.status === 403) return error('Este link ya no está activo. Pide el link nuevo a tu coordinador.');
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json(); doc = { json: j.fields.json.stringValue };
+      try { localStorage.setItem('ips-prog-' + token, JSON.stringify(doc)); } catch (e) {}
+    } else doc = JSON.parse(localStorage.getItem('ips-pub-' + token) || 'null');
+    if (!doc) return error('Aún no hay programación publicada.');
+    datos = JSON.parse(doc.json); pintar();
+  } catch (e) {
+    const c = localStorage.getItem('ips-prog-' + token);
+    if (c) { datos = JSON.parse(JSON.parse(c).json); $('#red').hidden = false; pintar(); }
+    else error('No se pudo cargar. Revisa tu conexión e intenta de nuevo.');
+  }
+}
+function error(t) { $('#app').innerHTML = `<div class="login card"><h1>Programación</h1><p>${esc(t)}</p><button class="btn" onclick="location.reload()">Reintentar</button></div>`; }
+function pintar() {
+  const dias = Object.keys(datos.dias || {}).filter(d => d >= hoy).sort();
+  if (!dias.length) return error('No hay programación publicada para hoy ni para los próximos días.');
+  if (!sel || !dias.includes(sel)) sel = dias.find(d => d > hoy) || dias[0];
+  const D = datos.dias[sel];
+  $('#app').innerHTML = `<div class="barra"><div class="seg">${dias.map(d => `<button class="${d === sel ? 'on' : ''}" data-d="${d}">${d === hoy ? 'Hoy' : esc(datos.dias[d].titulo.split(' ').slice(0, 2).join(' '))}</button>`).join('')}</div></div>
+  <h1 class="tit-v" style="margin-bottom:4px">${esc(D.titulo)}</h1>
+  <p class="small muted" style="margin-top:0">Actualizado: ${new Date(D.publicado).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</p>
+  ${D.items.length ? `<div class="grid-p">${D.items.map(i => `<div class="card prog"><div class="p-top"><b class="eqn">${esc(i.equipo || 'Asignación')}</b><span class="tag">${esc(i.hora)}</span>${i.fueraHorario ? '<span class="tag warn">Fuera de horario</span>' : ''}</div>
+    <div class="p-desc">${i.codigo ? `<span class="codigo">${esc(i.codigo)}</span> ` : ''}${esc(i.codigo && i.titulo.startsWith(i.codigo) ? i.tipoProyecto : i.titulo)}</div>
+    <div class="meta">${esc(i.tipoProyecto || i.tipo)}${i.cliente ? ' · ' + esc(i.cliente) : ''}${i.zona ? ' · ' + esc(i.zona) : ''}</div>
+    ${i.lugar ? `<p><a class="btn s" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(i.lugar)}">Abrir en Maps</a> <span class="small">${esc(i.lugar)}</span></p>` : ''}
+    ${i.personas.length ? `<div class="small"><b>Personal:</b> ${i.personas.map(esc).join(', ')}</div>` : ''}
+    ${i.herramientas.length ? `<div class="small"><b>Herramienta:</b> ${i.herramientas.map(esc).join(', ')}</div>` : ''}
+    ${i.material.length ? `<div class="small"><b>Material:</b><ul style="margin:4px 0 0;padding-left:18px">${i.material.map(m => `<li>${esc(m.item)} — ${esc(m.cantidad)} <span class="muted">(${esc(m.estado)})</span></li>`).join('')}</ul></div>` : ''}
+    ${i.instrucciones ? `<div class="instr">${esc(i.instrucciones)}</div>` : ''}</div>`).join('')}</div>` : '<p class="vacio">No hay asignaciones para este día.</p>'}
+  <p class="small muted" style="margin-top:20px">Para marcar avances del checklist entra a la app con tu Gmail.</p>`;
+  document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { sel = b.dataset.d; pintar(); });
+}
+window.addEventListener('online', cargar); window.addEventListener('offline', () => $('#red').hidden = false);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+cargar();
+</script>
+</body>
+</html>

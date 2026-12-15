@@ -1,0 +1,659 @@
+import { CONFIG } from './config.js';
+import * as L from './logic.js';
+import { S, iniciar, entrar, entrarDemo, salir, guardar, actualizar, borrar, lote, leerPrivado, guardarPrivado, publicar, configurado } from './data.js';
+const { ymd, parseD, addDays, hoy, toMin, fromMin, fmt12, esc, uid, fechaLarga, DIAS, DIAS3, MESES } = L;
+
+/* ================= Utilidades ================= */
+const $ = s => document.querySelector(s);
+const arr = c => [...S.data[c].values()];
+const esAdmin = () => S.rol === 'admin';
+const ORD = { persona: 0, equipo: 1, vehiculo: 2, herramienta: 3 };
+const recursos = (todos) => arr('recursos').filter(r => todos || r.activo !== false).sort((a, b) => (ORD[a.tipo] - ORD[b.tipo]) || (a.orden || 0) - (b.orden || 0) || a.nombre.localeCompare(b.nombre));
+const recNombre = id => (S.data.recursos.get(id) || {}).nombre || id;
+const recTipo = id => (S.data.recursos.get(id) || {}).tipo;
+const clientes = () => Object.fromEntries(arr('clientes').map(c => [c.sigla, c]));
+const cliNombre = s => { const c = S.data.clientes.get(s); return c ? (c.nombre && c.nombre !== c.sigla ? c.sigla + ' · ' + c.nombre : c.sigla) : (s || ''); };
+const usuarios = () => arr('usuarios').filter(u => u.activo !== false).sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
+const persona = e => { const u = S.data.usuarios.get(e); return u ? (u.nombre || e) : (e === S.email ? 'Tú' : (e || '')); };
+const cfg = id => S.data.config.get(id) || {};
+const actsDia = f => arr('actividades').filter(a => a.fecha === f && a.estado !== 'cancelada').sort((a, b) => L.rangoAct(a)[0] - L.rangoAct(b)[0]);
+const proy = id => S.data.proyectos.get(id);
+const ahoraMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
+const mesStr = d => d.getFullYear() + '-' + L.pad(d.getMonth() + 1);
+const tiempoRel = iso => { if (!iso) return ''; const m = Math.round((Date.now() - new Date(iso)) / 60000); if (m < 1) return 'ahora'; if (m < 60) return 'hace ' + m + ' min'; const h = Math.round(m / 60); if (h < 24) return 'hace ' + h + ' h'; return 'hace ' + Math.round(h / 24) + ' d'; };
+const fechaCorta = s => { const d = parseD(s); return DIAS3[d.getDay()] + ' ' + d.getDate() + ' ' + MESES[d.getMonth()].slice(0, 3); };
+const icon = n => `<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+function toast(t, tipo) { const el = $('#toast'); el.textContent = t; el.className = 'toast on ' + (tipo || ''); clearTimeout(toast.t); toast.t = setTimeout(() => el.className = 'toast', 3200); }
+async function seguro(fn, okMsg) { try { await fn(); if (okMsg) toast(okMsg); } catch (e) { console.error(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para hacer eso.' : 'No se pudo guardar. Si estás sin señal se enviará al reconectar.', 'mal'); } }
+
+/* ================= Estado de navegación ================= */
+const st = { vista: 'hoy', fecha: hoy(), modoDesp: 'dia', mes: mesStr(new Date()), proyecto: null, filtro: 'activos', tipoF: '', q: '', herr: true };
+function leerHash() {
+  const [v, a] = (location.hash.replace('#', '') || '').split('/');
+  const permitidas = esAdmin() ? ['hoy', 'despacho', 'calendario', 'proyectos', 'proyecto', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'programacion'];
+  st.vista = permitidas.includes(v) ? v : (esAdmin() ? 'hoy' : 'proyectos');
+  if (st.vista === 'despacho' && a) st.fecha = a;
+  if (st.vista === 'calendario' && a) st.mes = a;
+  if (st.vista === 'proyecto') st.proyecto = a;
+  if (st.vista === 'programacion') st.fechaProg = a || st.fechaProg || L.siguienteLaborable(hoy());
+}
+function ir(h) { if (location.hash === '#' + h) render(); else location.hash = h; }
+window.addEventListener('hashchange', () => { closeModal(); leerHash(); render(); window.scrollTo(0, 0); });
+
+/* ================= Arranque ================= */
+let fase = 'cargando';
+iniciar(col => { if (fase === 'app') programarRender(); }, ev => {
+  fase = ev === 'entrada' ? 'app' : ev === 'no-autorizado' ? 'noaut' : 'login';
+  leerHash(); render();
+}).catch(e => { console.error(e); fase = 'error'; render(); });
+let rT = null; function programarRender() { clearTimeout(rT); rT = setTimeout(render, 60); }
+setInterval(() => { if (fase === 'app' && !$('#modal').classList.contains('on') && ['hoy', 'despacho'].includes(st.vista)) render(); }, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ================= Render ================= */
+function render() {
+  document.title = CONFIG.nombreCorto;
+  const red = $('#red'); red.hidden = S.online;
+  if (fase === 'cargando') { $('#app').innerHTML = '<div class="centro"><div class="pulso"></div><p class="muted">Cargando…</p></div>'; return; }
+  if (fase === 'error') { $('#app').innerHTML = '<div class="centro"><h2>No se pudo iniciar</h2><p class="muted">Revisa tu conexión y la configuración de Firebase en config.js.</p></div>'; return; }
+  if (fase === 'login') return vLogin();
+  if (fase === 'noaut') return vNoAut();
+  const tabs = esAdmin()
+    ? [['hoy', 'Hoy', 'sun'], ['despacho', 'Despacho', 'grid'], ['calendario', 'Calendario', 'cal'], ['proyectos', 'Proyectos', 'box'], ['bandeja', 'Bandeja', 'inbox'], ['programacion', 'Programación', 'send'], ['ajustes', 'Ajustes', 'gear']]
+    : [['proyectos', 'Proyectos', 'box'], ['programacion', 'Programación', 'send']];
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente').length;
+  $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
+  $('#usuario').innerHTML = `<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
+  $('#demo').hidden = S.modo !== 'demo';
+  $('#fab').hidden = !esAdmin();
+  const V = { hoy: vHoy, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
+  const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
+  $('#app').innerHTML = V();
+  window.scrollTo(0, y); const tw2 = document.querySelector('.track-wrap'); if (tw2 && sx != null) tw2.scrollLeft = sx;
+}
+
+function vLogin() {
+  $('#nav').innerHTML = ''; $('#usuario').innerHTML = ''; $('#fab').hidden = true; $('#demo').hidden = true;
+  $('#app').innerHTML = `<div class="login card">
+    <div class="eyebrow">${esc(CONFIG.nombreApp)}</div><h1>Operaciones</h1>
+    <p class="muted">Agenda, despacho de equipos y seguimiento de proyectos.</p>
+    ${configurado()
+      ? `<button class="btn p grande" data-on="entrarGoogle">${icon('google')} Entrar con Google</button><p class="small muted">Usa el Gmail que el administrador registró. Solo se pide la primera vez en cada celular.</p>`
+      : `<div class="aviso warn">Modo demostración: Firebase aún no está configurado. Los datos quedan solo en este navegador.</div><label>Tu correo</label><input id="demoMail" type="email" value="${esc(CONFIG.administradorInicial)}"><button class="btn p grande" data-on="entrarDemoBtn">Entrar en modo demostración</button>`}
+  </div>`;
+}
+function vNoAut() {
+  $('#nav').innerHTML = ''; $('#fab').hidden = true;
+  $('#app').innerHTML = `<div class="login card"><h1>Acceso pendiente</h1><p>La cuenta <b>${esc(S.email)}</b> aún no está autorizada.</p><p class="muted">Pide al administrador que te agregue en Ajustes → Usuarios y vuelve a entrar.</p><button class="btn" data-on="salirApp">Usar otra cuenta</button></div>`;
+}
+
+/* ================= HOY ================= */
+function alertas() {
+  const out = [], h = ahoraMin(), t = hoy();
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente');
+  if (pend.length) {
+    const viejos = pend.filter(b => (Date.now() - new Date(b.creado)) > 864e5).length;
+    const nivel = h >= 13 * 60 + 30 ? 'mal' : h >= 12 * 60 || viejos ? 'warn' : 'info';
+    out.push([nivel, `${pend.length} pendiente(s) en la bandeja sin programar${viejos ? ` (${viejos} de más de un día)` : ''}.`, 'bandeja', 'Revisar']);
+  }
+  const prov = arr('actividades').filter(a => a.estado === 'provisional' && a.fecha >= t);
+  prov.filter(a => a.venceProvisional && a.venceProvisional <= t).forEach(a => out.push(['warn', `Reserva provisional sin confirmar: ${esc(a.titulo)} (${fechaCorta(a.fecha)}).`, 'despacho/' + a.fecha, 'Confirmar o liberar']));
+  const pf = L.siguienteLaborable(t), pub = (cfg('publicacion').dias || {})[pf];
+  const cambios = pub && actsDia(pf).some(a => a.actualizado && a.actualizado > pub.publicado);
+  if (!pub && h >= 14 * 60) out.push([h >= 15 * 60 ? 'mal' : 'warn', `La programación del ${fechaLarga(pf)} aún no está publicada${h >= 15 * 60 ? ' y ya pasaron las 3:00 pm' : '. Meta: 3:00 pm'}.`, 'programacion/' + pf, 'Publicar']);
+  else if (cambios) out.push(['warn', `Hay cambios en la programación del ${fechaLarga(pf)} que el equipo no ha visto.`, 'programacion/' + pf, 'Actualizar']);
+  for (const p of arr('proyectos').filter(p => p.estado === 'activo')) {
+    const compra = (p.etapas || []).find(e => e.n.startsWith('Compra material'));
+    if (p.fechaInicio && p.fechaInicio >= t && L.dentroDe(p.fechaInicio, 2) && compra && compra.estado === 'pendiente') out.push(['warn', `${esc(p.codigo)} inicia el ${fechaCorta(p.fechaInicio)} y el material de tecnología no está comprado.`, 'proyecto/' + p.id, 'Ver']);
+    const at = atraso(p); if (at) out.push(['mal', `${esc(p.codigo)}: ${at}.`, 'proyecto/' + p.id, 'Ver']);
+  }
+  const vistos = new Set();
+  for (let i = 0; i < 14; i++) { const f = ymd(addDays(new Date(), i)); for (const a of actsDia(f)) { const c = L.conflictos(a, actsDia(f)); if (c.length && !vistos.has(a.id)) { c.forEach(x => vistos.add(x.act.id)); vistos.add(a.id); out.push(['mal', `Cruce el ${fechaCorta(f)}: ${esc(a.titulo)} y ${esc(c[0].act.titulo)}.`, 'despacho/' + f, 'Resolver']); } } }
+  return out;
+}
+function vHoy() {
+  const t = hoy(), d = new Date(), j = L.jornada(t), fest = L.esFestivo(t);
+  const vacio = !arr('recursos').length && !arr('clientes').length;
+  const mias = actsDia(t).filter(a => (a.recursos || []).includes('yo') || (a.personas || []).includes(S.email));
+  const al = alertas();
+  const equipos = recursos().filter(r => r.tipo === 'equipo' || r.tipo === 'vehiculo');
+  const sig = L.siguienteLaborable(t);
+  return `
+  ${vacio ? `<div class="card destacada"><h2>Primer uso</h2><p>Carga las siglas de clientes, los equipos, el carro, las escaleras y las maletas para empezar. Luego podrás editarlos en Ajustes.</p><button class="btn p" data-on="sembrar">Cargar datos iniciales</button></div>` : ''}
+  <section class="hero">
+    <div class="hero-d"><span class="dn">${L.pad(d.getDate())}</span><span><b>${DIAS[d.getDay()]}</b><br><span class="muted">${MESES[d.getMonth()]} ${d.getFullYear()}</span></span></div>
+    <div class="hero-j">${fest ? `<span class="tag mal">Festivo · ${esc(fest)}</span>` : j ? `Jornada <b>${fmt12(j[0])} – ${fmt12(j[1])}</b>` : '<span class="tag">Domingo · sin jornada</span>'}</div>
+    <div class="acciones">
+      <button class="btn p" data-on="libre">${icon('search')} ¿Estoy libre?</button>
+      <button class="btn" data-on="capturar">${icon('plus')} Nota rápida</button>
+      <button class="btn" data-on="nuevaAct" data-arg="provisional">${icon('hold')} Reserva provisional</button>
+    </div>
+  </section>
+  ${al.length ? `<section class="alertas">${al.map(([n, t, h, b]) => `<div class="aviso ${n}"><span>${t}</span><a class="btn s" href="#${h}">${b}</a></div>`).join('')}</section>` : `<div class="aviso ok">Todo al día. Sin alertas.</div>`}
+  <div class="cols">
+    <section class="card"><h2>Tu día</h2>${mias.length ? `<div class="linea">${mias.map(itemLinea).join('')}</div>` : '<p class="vacio">No tienes actividades asignadas hoy.</p>'}
+      <div class="pie"><a class="lnk" href="#despacho/${t}">Ver despacho completo →</a></div></section>
+    <section class="card"><h2>Equipos y carro hoy</h2>${equipos.map(r => { const a = actsDia(t).filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}" data-on="editAct" data-arg="${x.id}">${x.inicio && !x.jornadaCompleta ? fmt12(x.inicio) + ' · ' : ''}${esc(x.titulo)}</span>`).join('') : '<span class="muted small">Libre</span>'}</div>`; }).join('') || '<p class="vacio">Sin equipos registrados.</p>'}
+      <div class="pie"><a class="lnk" href="#programacion/${sig}">Programación de ${fechaCorta(sig)} →</a></div></section>
+  </div>`;
+}
+function itemLinea(a) {
+  const p = a.proyectoId && proy(a.proyectoId);
+  return `<div class="nodo t-${a.tipo}${a.estado === 'provisional' ? ' prov' : ''}${a.estado === 'hecha' ? ' hecha' : ''}" data-on="editAct" data-arg="${a.id}">
+    <div class="hora">${a.jornadaCompleta ? 'Jornada' : fmt12(a.inicio)}${a.fin && !a.jornadaCompleta ? `<small>${fmt12(a.fin)}</small>` : ''}</div>
+    <div><div class="tit">${esc(a.titulo)}</div><div class="meta">${L.TIPOS_ACT[a.tipo] || ''}${p ? ' · ' + esc(p.codigo) : ''}${a.clienteSigla ? ' · ' + esc(a.clienteSigla) : ''}${a.estado === 'provisional' ? ' · <b>Por confirmar</b>' : ''}${a.fueraHorario ? ' · Fuera de horario' : ''}</div></div></div>`;
+}
+
+/* ================= DESPACHO ================= */
+function vDespacho() {
+  const f = st.fecha, fest = L.esFestivo(f), j = L.jornada(f);
+  const nav = `<div class="barra"><div class="grupo"><button class="btn" data-on="despNav" data-arg="-1" aria-label="Anterior">‹</button><button class="btn" data-on="despNav" data-arg="0">Hoy</button><button class="btn" data-on="despNav" data-arg="1" aria-label="Siguiente">›</button></div>
+    <h1 class="tit-v">${st.modoDesp === 'dia' ? fechaLarga(f) : 'Semana del ' + fechaCorta(ymd(L.addDays(parseD(f), -((parseD(f).getDay() + 6) % 7))))}</h1>
+    <input type="date" value="${f}" data-change="despFecha" aria-label="Ir a fecha">
+    <div class="seg"><button class="${st.modoDesp === 'dia' ? 'on' : ''}" data-on="despModo" data-arg="dia">Día</button><button class="${st.modoDesp === 'semana' ? 'on' : ''}" data-on="despModo" data-arg="semana">Semana</button></div>
+    <button class="btn p" data-on="nuevaAct">${icon('plus')} Actividad</button></div>`;
+  return nav + (st.modoDesp === 'semana' ? despSemana() : despDia(f, fest, j));
+}
+function despDia(f, fest, j) {
+  const acts = actsDia(f);
+  let r0 = 6 * 60, r1 = 15 * 60;
+  acts.forEach(a => { const [s, e] = L.rangoAct(a); r0 = Math.min(r0, Math.floor(s / 60) * 60); r1 = Math.max(r1, Math.ceil(e / 60) * 60); });
+  const span = r1 - r0, pos = m => ((m - r0) / span * 100).toFixed(3) + '%';
+  const horas = []; for (let m = r0; m <= r1; m += 60) horas.push(m);
+  const recs = recursos().filter(r => st.herr || r.tipo !== 'herramienta');
+  const sinRec = acts.filter(a => !(a.recursos || []).length);
+  const jor = j ? `<div class="jor" style="left:${pos(toMin(j[0]))};width:calc(${pos(toMin(j[1]))} - ${pos(toMin(j[0]))})"></div>` : '';
+  const ahora = f === hoy() && ahoraMin() > r0 && ahoraMin() < r1 ? `<div class="ahora" style="left:${pos(ahoraMin())}"></div>` : '';
+  const fila = (id, nombre, tipo, lista) => `<div class="fila"><div class="rot ${tipo}">${esc(nombre)}</div><div class="pista" data-on="pista" data-arg="${id}" data-r0="${r0}" data-span="${span}" data-fecha="${f}">${jor}${ahora}${lista.map(a => { const [s, e] = L.rangoAct(a); const c = L.conflictos(a, acts).length; return `<div class="blk t-${a.tipo}${a.estado === 'provisional' ? ' prov' : ''}${c ? ' cruce' : ''}${a.estado === 'hecha' ? ' hecha' : ''}" style="left:${pos(s)};width:calc(${pos(e)} - ${pos(s)} - 3px)" data-on="editAct" data-arg="${a.id}" title="${esc(a.titulo)}"><b>${esc(a.titulo)}</b><span>${fmt12(fromMin(s))}–${fmt12(fromMin(e))}${a.clienteSigla ? ' · ' + esc(a.clienteSigla) : ''}</span></div>`; }).join('')}</div></div>`;
+  let grupo = '', html = '';
+  for (const r of recs) {
+    if (r.tipo !== grupo) { grupo = r.tipo; html += `<div class="sep">${L.TIPO_RECURSO[grupo]}</div>`; }
+    html += fila(r.id, r.nombre, r.tipo, acts.filter(a => (a.recursos || []).includes(r.id)));
+  }
+  if (sinRec.length) html += `<div class="sep">Sin recurso asignado</div>` + fila('', 'Sin recurso', 'otro', sinRec);
+  return `${fest ? `<div class="aviso mal">Festivo: ${esc(fest)}. Todo lo que se agende queda como fuera de horario.</div>` : !j ? '<div class="aviso warn">Domingo: no es día laboral.</div>' : ''}
+  <div class="tablero"><div class="track-wrap"><div class="tabla" style="--cols:${horas.length - 1}">
+    <div class="fila cab"><div class="rot"></div><div class="pista horas">${horas.map(m => `<span style="left:${pos(m)}">${fmt12(fromMin(m)).replace(':00', '')}</span>`).join('')}</div></div>
+    ${html || '<p class="vacio">Registra recursos en Ajustes.</p>'}
+  </div></div></div>
+  <div class="barra pie2"><label class="chk"><input type="checkbox" ${st.herr ? 'checked' : ''} data-change="toggleHerr"> Mostrar herramientas</label><span class="muted small">Toca un espacio vacío de una fila para agendar en ese recurso y hora.</span></div>`;
+}
+function despSemana() {
+  const lunes = L.addDays(parseD(st.fecha), -((parseD(st.fecha).getDay() + 6) % 7));
+  const dias = [...Array(6)].map((_, i) => ymd(L.addDays(lunes, i)));
+  const recs = recursos().filter(r => r.tipo !== 'herramienta' || st.herr);
+  return `<div class="tablero"><div class="track-wrap"><table class="semana"><thead><tr><th></th>${dias.map(d => `<th class="${d === hoy() ? 'hoy' : ''}${L.esFestivo(d) ? ' fest' : ''}" data-on="irDia" data-arg="${d}">${fechaCorta(d)}${L.esFestivo(d) ? `<small>${esc(L.esFestivo(d))}</small>` : ''}</th>`).join('')}</tr></thead>
+  <tbody>${recs.map(r => `<tr><th class="rot ${r.tipo}">${esc(r.nombre)}</th>${dias.map(d => { const a = actsDia(d).filter(x => (x.recursos || []).includes(r.id)); return `<td data-on="celdaSemana" data-arg="${r.id}|${d}">${a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}" data-on="editAct" data-arg="${x.id}">${esc(x.proyectoId && proy(x.proyectoId) ? proy(x.proyectoId).codigo : x.titulo)}</span>`).join('')}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div></div>
+  <div class="barra pie2"><label class="chk"><input type="checkbox" ${st.herr ? 'checked' : ''} data-change="toggleHerr"> Mostrar herramientas</label><span class="muted small">Toca una celda vacía para agendar ese recurso ese día.</span></div>`;
+}
+
+/* ================= CALENDARIO ================= */
+function vCalendario() {
+  const [y, m] = st.mes.split('-').map(Number), first = new Date(y, m - 1, 1);
+  const start = L.addDays(first, -((first.getDay() + 6) % 7)), weeks = Math.ceil((((first.getDay() + 6) % 7) + new Date(y, m, 0).getDate()) / 7);
+  const eqs = recursos().filter(r => r.tipo === 'equipo');
+  let cells = '';
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = L.addDays(start, i), f = ymd(d), acts = actsDia(f), fest = L.esFestivo(f);
+    const yo = acts.filter(a => (a.recursos || []).includes('yo')).length, prov = acts.filter(a => a.estado === 'provisional').length;
+    cells += `<div class="dia${d.getMonth() !== m - 1 ? ' fuera' : ''}${f === hoy() ? ' hoy' : ''}${fest || d.getDay() === 0 ? ' libre' : ''}" data-on="irDia" data-arg="${f}">
+      <div class="num">${d.getDate()}</div>${fest ? `<div class="fest">${esc(fest)}</div>` : ''}
+      <div class="eqs">${!L.esLaborable(f) ? '' : eqs.map((e, k) => { const a = acts.find(x => (x.recursos || []).includes(e.id)); return `<span class="eqd${a ? ' ocu' : ''}" title="${esc(e.nombre)}${a ? ': ' + esc(a.titulo) : ': libre'}">${'E' + (k + 1)}</span>`; }).join('')}</div>
+      ${yo ? `<div class="mini">Tú: ${yo}</div>` : ''}${prov ? `<div class="mini prov">${prov} por confirmar</div>` : ''}</div>`;
+  }
+  return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">${MESES[m - 1]} ${y}</h1></div>
+  <div class="cal"><div class="cab">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">${cells}</div></div>
+  <p class="muted small">E1, E2, E3 en azul = equipo ocupado ese día. Toca un día para abrir su despacho.</p>`;
+}
+
+/* ================= FORMULARIO DE ACTIVIDAD ================= */
+function openModal(html, ancho) { $('#hoja').onchange = null; $('#hoja').innerHTML = html; $('#hoja').className = 'hoja' + (ancho ? ' ancha' : ''); $('#modal').classList.add('on'); const f = $('#hoja input:not([type=checkbox]),#hoja textarea'); if (f && window.innerWidth > 700) f.focus(); }
+function closeModal() { $('#modal').classList.remove('on'); }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+function selClientes(val, id) { return `<select id="${id}"><option value="">— Sin cliente —</option>${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}"${s === val ? ' selected' : ''}>${esc(cliNombre(s))}</option>`).join('')}</select>`; }
+function selProyectos(val, id) { return `<select id="${id}"><option value="">— Sin proyecto —</option>${arr('proyectos').filter(p => p.estado === 'activo' || p.id === val).sort((a, b) => a.codigo.localeCompare(b.codigo)).map(p => `<option value="${p.id}"${p.id === val ? ' selected' : ''}>${esc(p.codigo)} · ${esc(p.tipo)}</option>`).join('')}</select>`; }
+function chkRecursos(sel, pref, soloTipos) {
+  let g = '', h = ''; const s = new Set(sel || []);
+  for (const r of recursos().filter(r => !soloTipos || soloTipos.includes(r.tipo))) { if (r.tipo !== g) { if (g) h += '</div>'; g = r.tipo; h += `<div class="chks"><div class="chks-t">${L.TIPO_RECURSO[g]}</div>`; } h += `<label class="chk"><input type="checkbox" name="${pref}" value="${r.id}"${s.has(r.id) ? ' checked' : ''}> ${esc(r.nombre)}</label>`; }
+  return h + (g ? '</div>' : '');
+}
+function chkPersonas(sel, pref) { const s = new Set(sel || []); const us = usuarios(); return us.length ? `<div class="chks">${us.map(u => `<label class="chk"><input type="checkbox" name="${pref}" value="${esc(u.id)}"${s.has(u.id) ? ' checked' : ''}> ${esc(u.nombre || u.id)}${u.rol === 'lider' ? ' <small>(líder)</small>' : ''}</label>`).join('')}</div>` : '<p class="small muted">Registra a tu equipo en Ajustes → Usuarios para asignar personas.</p>'; }
+const marcados = n => [...document.querySelectorAll(`input[name="${n}"]:checked`)].map(i => i.value);
+
+let actCtx = {};
+function editAct(id, pre) {
+  if (!esAdmin()) return;
+  const a = id ? { ...S.data.actividades.get(id) } : Object.assign({ fecha: st.vista === 'despacho' ? st.fecha : hoy(), tipo: 'visita', estado: 'confirmada', recursos: ['yo'], personas: [], inicio: '', fin: '' }, pre || {});
+  if (!a) return;
+  actCtx = { id, pre: pre || {} };
+  openModal(`<h2>${id ? 'Editar actividad' : a.estado === 'provisional' ? 'Reserva provisional' : 'Nueva actividad'}</h2>
+  <div class="f2"><div><label for="fa_tipo">Tipo</label><select id="fa_tipo">${Object.entries(L.TIPOS_ACT).map(([k, v]) => `<option value="${k}"${a.tipo === k ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
+  <div><label for="fa_estado">Estado</label><select id="fa_estado"><option value="confirmada"${a.estado === 'confirmada' ? ' selected' : ''}>Confirmada</option><option value="provisional"${a.estado === 'provisional' ? ' selected' : ''}>Provisional (por confirmar)</option><option value="hecha"${a.estado === 'hecha' ? ' selected' : ''}>Hecha</option><option value="cancelada"${a.estado === 'cancelada' ? ' selected' : ''}>Cancelada</option></select></div></div>
+  <label for="fa_tit">Título</label><input id="fa_tit" value="${esc(a.titulo || '')}" placeholder="Visita técnica, reunión con…, entrega de material…">
+  <div class="f3"><div><label for="fa_fecha">Fecha</label><input type="date" id="fa_fecha" value="${a.fecha}"></div><div><label for="fa_ini">Desde</label><input type="time" id="fa_ini" value="${a.jornadaCompleta ? '' : a.inicio || ''}" step="900"></div><div><label for="fa_fin">Hasta</label><input type="time" id="fa_fin" value="${a.jornadaCompleta ? '' : a.fin || ''}" step="900"></div></div>
+  <label class="chk"><input type="checkbox" id="fa_jor"${a.jornadaCompleta ? ' checked' : ''}> Toda la jornada</label>
+  <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy')}</div></div>
+  <label for="fa_lugar">Lugar / dirección</label><input id="fa_lugar" value="${esc(a.lugar || '')}" placeholder="Dirección o sede del cliente">
+  <label>Recursos que ocupa (se bloquean en ese horario)</label>${chkRecursos(a.recursos, 'fa_rec')}
+  <label>Personas asignadas</label>${chkPersonas(a.personas, 'fa_per')}
+  <label for="fa_ins">Instrucciones para el equipo <small>(se ven en la programación pública)</small></label><textarea id="fa_ins" rows="2">${esc(a.instrucciones || '')}</textarea>
+  <label for="fa_not">Notas internas <small>(solo administradores)</small></label><textarea id="fa_not" rows="2">${esc(a.notas || '')}</textarea>
+  <div id="fa_rev"></div>
+  <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarAct" data-arg="${id}">Eliminar</button><a class="btn" target="_blank" rel="noopener" href="${gcal(a)}">${icon('bell')} Alarma en Google Calendar</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarAct">Guardar</button></div>`, true);
+  ['fa_fecha', 'fa_ini', 'fa_fin', 'fa_jor', 'fa_cli', 'fa_estado'].forEach(k => $('#' + k).addEventListener('change', revisarAct));
+  $('#hoja').onchange = e => { if (e.target.name === 'fa_rec' || e.target.name === 'fa_per') revisarAct(); };
+  $('#fa_proy').addEventListener('change', () => { const p = proy($('#fa_proy').value); if (p) { if (!$('#fa_cli').value) $('#fa_cli').value = p.sigla; if (!$('#fa_lugar').value) $('#fa_lugar').value = p.lugar || ''; } revisarAct(); });
+  revisarAct();
+}
+function leerAct() {
+  const prev = actCtx.id ? S.data.actividades.get(actCtx.id) : {};
+  const fecha = $('#fa_fecha').value, jc = $('#fa_jor').checked, j = L.jornada(fecha) || ['06:30', '14:30'];
+  let ini = $('#fa_ini').value, fin = $('#fa_fin').value;
+  if (jc) { ini = j[0]; fin = j[1]; } else if (ini && !fin) fin = fromMin(Math.min(1439, toMin(ini) + 60));
+  const estado = $('#fa_estado').value;
+  return { ...prev, id: actCtx.id || uid('act'), tipo: $('#fa_tipo').value, estado, titulo: $('#fa_tit').value.trim(), fecha, inicio: ini, fin, jornadaCompleta: jc,
+    clienteSigla: $('#fa_cli').value, proyectoId: $('#fa_proy').value, lugar: $('#fa_lugar').value.trim(), recursos: marcados('fa_rec'), personas: marcados('fa_per'),
+    instrucciones: $('#fa_ins').value.trim(), notas: $('#fa_not').value.trim(), creado: prev.creado || new Date().toISOString(), creadoPor: prev.creadoPor || S.email,
+    venceProvisional: estado === 'provisional' ? (prev.estado === 'provisional' && prev.venceProvisional ? prev.venceProvisional : ymd(addDays(new Date(), 3))) : null };
+}
+function revisarAct() {
+  const a = leerAct(), box = $('#fa_rev'); if (!box) return {};
+  const out = []; let bloqueo = false;
+  if (a.fecha && (a.inicio || a.jornadaCompleta) && a.estado !== 'cancelada') {
+    const c = L.conflictos(a, arr('actividades'));
+    if (c.length) { bloqueo = true; out.push(`<div class="aviso mal"><div><b>Espacio ocupado. No se puede guardar así.</b>${c.map(x => `<div>• ${esc(x.act.titulo)} · ${fmt12(fromMin(L.rangoAct(x.act)[0]))}–${fmt12(fromMin(L.rangoAct(x.act)[1]))}${x.act.estado === 'provisional' ? ' (provisional)' : ''} — ocupa: ${[...x.recursos.map(recNombre), ...x.personas.map(persona)].map(esc).join(', ')}</div>`).join('')}<div class="small">Cambia la hora, la fecha o los recursos.</div></div></div>`); }
+    if (!bloqueo) {
+      const libres = horasLibresRec(a);
+      if (!a.recursos.length && !a.personas.length) out.push('<div class="aviso warn">Sin recursos seleccionados: esta actividad no bloquea ningún espacio.</div>');
+      const fh = L.fueraDeHorario(a.fecha, a.jornadaCompleta ? null : a.inicio, a.fin);
+      if (fh) out.push(`<div class="aviso warn"><label class="chk"><input type="checkbox" id="fa_okfh"> ${L.esFestivo(a.fecha) ? 'Es festivo (' + esc(L.esFestivo(a.fecha)) + ')' : !L.jornada(a.fecha) ? 'Es domingo' : 'Está fuera del horario laboral'}. Confirmo que se agenda así.</label></div>`);
+      const z = L.avisosZona(a, arr('actividades'), clientes());
+      if (z.length) out.push(`<div class="aviso ${z.some(x => x.fuerte) ? 'mal' : 'warn'}"><label class="chk"><input type="checkbox" id="fa_okz"> Ese día ya hay compromisos en otra zona: ${z.map(x => esc(x.act.titulo) + ' (' + L.ZONA_CORTA[x.zona] + ')').join(', ')}. Verifica el tiempo de traslado. Confirmo.</label></div>`);
+      if (libres) out.push(libres);
+    } else { const l = horasLibresRec(a); if (l) out.push(l); }
+  }
+  box.innerHTML = out.join('');
+  return { a, bloqueo };
+}
+function horasLibresRec(a) {
+  const j = L.jornada(a.fecha); if (!j || !(a.recursos.length || a.personas.length)) return '';
+  const dur = a.jornadaCompleta ? toMin(j[1]) - toMin(j[0]) : (toMin(a.fin) - toMin(a.inicio)) || 60;
+  const otras = arr('actividades').filter(o => o.id !== a.id && o.fecha === a.fecha && o.estado !== 'cancelada' && [...(o.recursos || []), ...(o.personas || [])].some(x => a.recursos.includes(x) || a.personas.includes(x))).map(L.rangoAct);
+  const sug = []; for (let m = toMin(j[0]); m + dur <= toMin(j[1]) && sug.length < 4; m += 30) if (!otras.some(([s, e]) => m < e && s < m + dur)) { if (!sug.length || m - toMin(sug[sug.length - 1]) >= dur) sug.push(fromMin(m)); }
+  return sug.length && !a.jornadaCompleta ? `<div class="small muted">Horas libres para estos recursos: ${sug.map(s => `<button class="btn s slot" data-on="ponerHora" data-arg="${s}|${dur}">${fmt12(s)}</button>`).join(' ')}</div>` : '';
+}
+async function guardarAct() {
+  const { a, bloqueo } = revisarAct();
+  if (!a.titulo) return toast('Escribe un título', 'mal');
+  if (!a.fecha) return toast('Elige la fecha', 'mal');
+  if (!a.jornadaCompleta && !a.inicio) return toast('Indica la hora de inicio o marca "Toda la jornada"', 'mal');
+  if (toMin(a.fin) <= toMin(a.inicio)) return toast('La hora final debe ser después de la inicial', 'mal');
+  if (bloqueo) return toast('Ese espacio está ocupado. Revisa el aviso en rojo.', 'mal');
+  if ($('#fa_okfh') && !$('#fa_okfh').checked) return toast('Confirma que se agenda fuera de horario', 'mal');
+  if ($('#fa_okz') && !$('#fa_okz').checked) return toast('Confirma el aviso de zonas', 'mal');
+  a.fueraHorario = L.fueraDeHorario(a.fecha, a.jornadaCompleta ? null : a.inicio, a.fin);
+  closeModal();
+  await seguro(async () => {
+    await guardar('actividades', a);
+    if (actCtx.pre.bandejaId) await actualizar('bandeja', actCtx.pre.bandejaId, { estado: 'programado', actividadId: a.id, fechaProgramada: a.fecha });
+  }, a.estado === 'provisional' ? 'Reserva provisional guardada (vence en 3 días)' : 'Actividad guardada');
+}
+function gcal(a) {
+  const f = a.fecha.replace(/-/g, ''), [s, e] = L.rangoAct(a);
+  const t = m => fromMin(m).replace(':', '') + '00';
+  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(a.titulo) + '&dates=' + f + 'T' + t(s) + '/' + f + 'T' + t(e) + '&ctz=America/Bogota' + (a.lugar ? '&location=' + encodeURIComponent(a.lugar) : '') + '&details=' + encodeURIComponent([a.clienteSigla && cliNombre(a.clienteSigla), a.instrucciones].filter(Boolean).join('\n'));
+}
+
+/* ================= ¿ESTOY LIBRE? ================= */
+function libre(f) {
+  f = f || hoy();
+  const acts = actsDia(f), j = L.jornada(f), fest = L.esFestivo(f);
+  const eqs = recursos().filter(r => r.tipo === 'equipo' || r.tipo === 'vehiculo' || r.id === 'yo');
+  const yoActs = acts.filter(a => (a.recursos || []).includes('yo'));
+  let huecos = '';
+  if (j) { const busy = yoActs.map(L.rangoAct).sort((a, b) => a[0] - b[0]); let c = toMin(j[0]); const out = []; for (const [s, e] of busy) { if (s - c >= 45) out.push([c, s]); c = Math.max(c, e); } if (toMin(j[1]) - c >= 45) out.push([c, toMin(j[1])]); huecos = out.map(([s, e]) => fmt12(fromMin(s)) + ' – ' + fmt12(fromMin(e))).join(' · ') || 'ninguno'; }
+  const zonas = [...new Set(acts.map(a => a.clienteSigla && (S.data.clientes.get(a.clienteSigla) || {}).zona).filter(Boolean))];
+  openModal(`<h2>¿Estoy libre?</h2><label for="lb_f">Fecha</label><input type="date" id="lb_f" value="${f}">
+  <div class="libre-res">
+    <div class="big ${fest || !j ? 'mal' : acts.length ? '' : 'ok'}">${fest ? 'Festivo · ' + esc(fest) : !j ? 'Domingo · no laboral' : fechaLarga(f)}</div>
+    ${j ? `<p>Tus horas libres: <b>${huecos}</b></p>` : ''}
+    ${zonas.length ? `<p class="small">Ese día ya tienes compromisos en: <b>${zonas.map(z => L.ZONA_CORTA[z] || z).join(', ')}</b></p>` : ''}
+    ${eqs.map(r => { const a = acts.filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}">${x.jornadaCompleta ? 'Jornada' : fmt12(x.inicio)} · ${esc(x.titulo)}</span>`).join('') : '<span class="ok-t">Libre</span>'}</div>`; }).join('')}
+  </div>
+  <div class="fila-btn"><button class="btn" data-on="cerrar">Cerrar</button><span class="sp"></span><button class="btn" data-on="irDia" data-arg="${f}">Ver despacho</button><button class="btn p" data-on="nuevaActFecha" data-arg="${f}">Apartar provisional</button></div>`);
+  $('#lb_f').addEventListener('change', e => libre(e.target.value || hoy()));
+}
+
+/* ================= BANDEJA ================= */
+function capturar() {
+  openModal(`<h2>Nota rápida</h2><p class="small muted">Anótalo ya, sin fecha. Luego lo programas desde la bandeja.</p>
+  <textarea id="bq_t" rows="3" placeholder="Qué te pidieron, quién y para cuándo"></textarea>
+  <div class="f2"><div><label for="bq_s">¿Quién lo pidió?</label><select id="bq_s">${Object.entries(L.SOLICITANTES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div><div><label for="bq_c">Cliente</label>${selClientes('', 'bq_c')}</div></div>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarNota">Guardar en bandeja</button></div>`);
+}
+async function guardarNota() {
+  const t = $('#bq_t').value.trim(); if (!t) return toast('Escribe la nota', 'mal');
+  const o = { id: uid('bd'), texto: t, solicitante: $('#bq_s').value, clienteSigla: $('#bq_c').value, estado: 'pendiente', creado: new Date().toISOString(), creadoPor: S.email };
+  closeModal(); await seguro(() => guardar('bandeja', o), 'Guardado en la bandeja');
+}
+function vBandeja() {
+  const items = arr('bandeja').sort((a, b) => (a.creado || '').localeCompare(b.creado || ''));
+  const pend = items.filter(b => b.estado === 'pendiente'), hechos = items.filter(b => b.estado !== 'pendiente').reverse().slice(0, 25);
+  return `<div class="barra"><h1 class="tit-v">Bandeja</h1><span class="sp"></span><button class="btn p" data-on="capturar">${icon('plus')} Nota rápida</button></div>
+  <p class="muted small">Todo lo que te piden y aún no tiene fecha. Meta: bandeja en cero antes de la 1:30 pm.</p>
+  ${pend.length ? pend.map(b => `<div class="card item-b"><div class="ib-t">${esc(b.texto)}</div><div class="meta">${L.SOLICITANTES[b.solicitante] || ''}${b.clienteSigla ? ' · ' + esc(cliNombre(b.clienteSigla)) : ''} · ${tiempoRel(b.creado)}</div>
+    <div class="fila-btn"><button class="btn s p" data-on="programarNota" data-arg="${b.id}">Programar</button><button class="btn s" data-on="provisionalNota" data-arg="${b.id}">Provisional</button><button class="btn s" data-on="estadoNota" data-arg="${b.id}|hecho">Ya está hecho</button><button class="btn s" data-on="estadoNota" data-arg="${b.id}|descartado">Descartar</button></div></div>`).join('') : '<div class="aviso ok">Bandeja en cero.</div>'}
+  ${hechos.length ? `<h3>Recientes</h3>${hechos.map(b => `<div class="item-r"><span class="tag">${b.estado === 'programado' ? 'Programado' : b.estado === 'hecho' ? 'Hecho' : 'Descartado'}</span> ${esc(b.texto)} ${b.fechaProgramada ? `<a class="lnk" href="#despacho/${b.fechaProgramada}">${fechaCorta(b.fechaProgramada)}</a>` : ''}</div>`).join('')}` : ''}`;
+}
+
+/* ================= PROYECTOS ================= */
+function avance(p) { const c = p.checklist || []; return c.length ? Math.round(c.filter(x => x.hecho).length / c.length * 100) : 0; }
+function etapaActual(p) { const e = (p.etapas || []).find(x => x.estado === 'pendiente'); return e ? e.n : 'Completado'; }
+function atraso(p) {
+  if (p.estado !== 'activo') return '';
+  const t = hoy();
+  if (p.fechaPactada && p.fechaPactada < t && etapaActual(p) !== 'Completado') return 'pasó la fecha pactada con el cliente (' + fechaCorta(p.fechaPactada) + ')';
+  if (p.fechaInicio && p.diasEstimados) { const fin = L.sumarLaborables(p.fechaInicio, Number(p.diasEstimados)); const ej = (p.etapas || []).find(e => e.n === 'Ejecución'); if (fin < t && ej && ej.estado === 'pendiente') return `ejecución atrasada ${L.diasLaborablesEntre(L.ymd(addDays(parseD(fin), 1)), t)} día(s) laborable(s)`; }
+  return '';
+}
+function vProyectos() {
+  let ps = arr('proyectos');
+  if (st.filtro === 'activos') ps = ps.filter(p => p.estado === 'activo'); else if (st.filtro === 'cerrados') ps = ps.filter(p => p.estado !== 'activo');
+  if (st.tipoF) ps = ps.filter(p => p.tipo === st.tipoF);
+  if (st.q) { const q = st.q.toLowerCase(); ps = ps.filter(p => (p.codigo + ' ' + p.descripcion + ' ' + p.tipo + ' ' + cliNombre(p.sigla)).toLowerCase().includes(q)); }
+  ps.sort((a, b) => (atraso(b) ? 1 : 0) - (atraso(a) ? 1 : 0) || (a.fechaInicio || '9').localeCompare(b.fechaInicio || '9'));
+  return `<div class="barra"><h1 class="tit-v">Proyectos</h1><span class="sp"></span>${esAdmin() ? `<button class="btn p" data-on="nuevoProy">${icon('plus')} Nuevo proyecto</button>` : ''}</div>
+  <div class="barra filtros"><div class="seg">${[['activos', 'Activos'], ['cerrados', 'Cerrados'], ['todos', 'Todos']].map(([k, v]) => `<button class="${st.filtro === k ? 'on' : ''}" data-on="filtroP" data-arg="${k}">${v}</button>`).join('')}</div>
+  <select data-change="tipoF" aria-label="Tipo"><option value="">Todos los tipos</option>${L.TIPOS_PROYECTO.map(t => `<option${st.tipoF === t ? ' selected' : ''}>${t}</option>`).join('')}</select>
+  <input type="search" placeholder="Buscar código, cliente…" value="${esc(st.q)}" data-input="buscarP" aria-label="Buscar"></div>
+  <div class="grid-p">${ps.map(p => { const av = avance(p), at = atraso(p), dias = p.fechaInicio && p.fechaInicio <= hoy() ? L.diasLaborablesEntre(p.fechaInicio, hoy()) : 0; return `<a class="card proy${at ? ' atrasado' : ''}" href="#proyecto/${p.id}">
+    <div class="p-top"><span class="codigo">${esc(p.codigo)}</span><span class="tag">${esc(p.tipo)}</span>${(S.data.clientes.get(p.sigla) || {}).grupo === 'GHT' ? '<span class="tag ght">GHT</span>' : ''}</div>
+    <div class="p-desc">${esc(p.descripcion || cliNombre(p.sigla))}</div>
+    <div class="meta">${esc(cliNombre(p.sigla))}${p.lugar ? ' · ' + esc(p.lugar) : ''}</div>
+    <div class="barra-av"><i style="width:${av}%"></i></div>
+    <div class="p-pie"><span>${av}% checklist</span><span>${esc(etapaActual(p))}</span><span>${p.diasEstimados ? `Día ${dias}/${p.diasEstimados}` : ''}</span></div>
+    ${at ? `<div class="aviso mal s">${esc(at)}</div>` : ''}</a>`; }).join('') || '<p class="vacio">No hay proyectos con este filtro.</p>'}</div>`;
+}
+function nuevoProy(id) {
+  const p = id ? proy(id) : { tipo: L.TIPOS_PROYECTO[1], diasEstimados: 1 };
+  openModal(`<h2>${id ? 'Editar proyecto' : 'Nuevo proyecto'}</h2>
+  <div class="f3"><div><label for="np_s">Sigla del cliente</label><input id="np_s" list="siglas" value="${esc(p.sigla || '')}" style="text-transform:uppercase" placeholder="QFC"><datalist id="siglas">${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>
+  <div><label for="np_n">Número de propuesta</label><input id="np_n" inputmode="numeric" value="${esc(p.numero || '')}" placeholder="124"></div>
+  <div><label>Código</label><div class="codigo grande" id="np_cod">${esc(p.codigo || '—')}</div></div></div>
+  <label for="np_t">Tipo de proyecto</label><select id="np_t">${L.TIPOS_PROYECTO.map(t => `<option${p.tipo === t ? ' selected' : ''}>${t}</option>`).join('')}</select>
+  <label for="np_d">Descripción</label><input id="np_d" value="${esc(p.descripcion || '')}" placeholder="Instalación de 16 cámaras sede norte">
+  <label for="np_l">Lugar / dirección</label><input id="np_l" value="${esc(p.lugar || '')}">
+  <div class="f3"><div><label for="np_i">Fecha de inicio</label><input type="date" id="np_i" value="${esc(p.fechaInicio || '')}"></div><div><label for="np_de">Días estimados (laborables)</label><input type="number" min="1" id="np_de" value="${esc(p.diasEstimados || 1)}"></div><div><label for="np_fp">Fecha pactada con cliente (opcional)</label><input type="date" id="np_fp" value="${esc(p.fechaPactada || '')}"></div></div>
+  ${id ? `<label for="np_e">Estado</label><select id="np_e">${[['activo', 'Activo'], ['finalizado', 'Finalizado'], ['cancelado', 'Cancelado']].map(([k, v]) => `<option value="${k}"${p.estado === k ? ' selected' : ''}>${v}</option>`).join('')}</select>` : '<p class="small muted">El checklist se crea con la plantilla del tipo de proyecto. Puedes editarlo después.</p>'}
+  <div id="np_err"></div>
+  <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarProy" data-arg="${id}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarProy" data-arg="${id || ''}">Guardar</button></div>`, true);
+  const upd = () => { const s = $('#np_s').value.trim().toUpperCase(), n = $('#np_n').value.trim(); $('#np_cod').textContent = s && n ? s + '-' + n : '—'; };
+  $('#np_s').addEventListener('input', upd); $('#np_n').addEventListener('input', upd);
+}
+async function guardarProy(id) {
+  const s = $('#np_s').value.trim().toUpperCase().replace(/\s+/g, ''), n = $('#np_n').value.trim(), codigo = s + '-' + n;
+  if (!s || !n) return toast('Escribe la sigla y el número', 'mal');
+  if (arr('proyectos').some(p => p.codigo === codigo && p.id !== id)) return toast('Ya existe un proyecto ' + codigo, 'mal');
+  const prev = id ? proy(id) : null, tipo = $('#np_t').value;
+  const p = { ...(prev || {}), id: id || uid('pr'), sigla: s, numero: n, codigo, tipo, descripcion: $('#np_d').value.trim(), lugar: $('#np_l').value.trim(), fechaInicio: $('#np_i').value, diasEstimados: Number($('#np_de').value) || 1, fechaPactada: $('#np_fp').value, estado: id ? $('#np_e').value : 'activo' };
+  if (!prev) Object.assign(p, { creado: new Date().toISOString(), etapas: L.ETAPAS.map(e => ({ n: e, estado: e === 'Propuesta' ? 'hecho' : 'pendiente' })), checklist: L.plantillaPara(tipo).map(t => ({ id: uid('ck'), texto: t, hecho: false })), faltantes: [], materiales: [], bitacora: [], atrasos: [] });
+  const ops = [{ col: 'proyectos', obj: p }];
+  if (!S.data.clientes.get(s)) ops.push({ col: 'clientes', obj: { id: s, sigla: s, nombre: s, zona: '', grupo: '' } });
+  closeModal(); await seguro(() => lote(ops), 'Proyecto guardado');
+  if (!id) ir('proyecto/' + p.id);
+}
+function vProyecto() {
+  const p = proy(st.proyecto);
+  if (!p) return `<p class="vacio">Proyecto no encontrado.</p><a class="lnk" href="#proyectos">← Proyectos</a>`;
+  const adm = esAdmin(), av = avance(p), at = atraso(p), cli = S.data.clientes.get(p.sigla) || {};
+  const dias = p.fechaInicio && p.fechaInicio <= hoy() ? L.diasLaborablesEntre(p.fechaInicio, hoy()) : 0;
+  const acts = arr('actividades').filter(a => a.proyectoId === p.id && a.estado !== 'cancelada').sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const falt = (p.faltantes || []).filter(f => !f.resuelto);
+  return `<a class="lnk" href="#proyectos">← Proyectos</a>
+  <section class="p-head"><div><span class="codigo grande">${esc(p.codigo)}</span> <span class="tag">${esc(p.tipo)}</span>${cli.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}${p.estado !== 'activo' ? ` <span class="tag">${esc(p.estado)}</span>` : ''}
+    <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
+    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><button class="btn p" data-on="programarObra" data-arg="${p.id}">${icon('cal')} Programar ejecución</button></div>` : ''}</section>
+  <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
+  ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
+  <div class="cols">
+    <section class="card"><h2>Checklist <span class="muted small">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</span></h2>
+      <div class="barra-av"><i style="width:${av}%"></i></div>
+      ${(p.checklist || []).map(c => `<label class="ck${c.hecho ? ' hecho' : ''}"><input type="checkbox" data-change="toggleCk" data-arg="${p.id}|${c.id}"${c.hecho ? ' checked' : ''}><span>${esc(c.texto)}${c.hecho && c.por ? `<small>${esc(persona(c.por))} · ${tiempoRel(c.ts)}</small>` : ''}</span></label>`).join('')}
+      <div class="add"><input id="ck_new" placeholder="Agregar ítem al checklist"><button class="btn s" data-on="addCk" data-arg="${p.id}">Agregar</button></div></section>
+    <section class="card"><h2>Qué falta ${falt.length ? `<span class="tag mal">${falt.length}</span>` : ''}</h2>
+      ${falt.map(f => `<div class="falta"><div>${esc(f.texto)}<small>${esc(persona(f.por))} · ${tiempoRel(f.ts)}</small></div>${adm ? `<button class="btn s" data-on="resolverFalta" data-arg="${p.id}|${f.id}">Resuelto</button>` : ''}</div>`).join('') || '<p class="vacio">Nada reportado.</p>'}
+      <div class="add"><input id="fl_new" placeholder="Reportar algo que falta (material, herramienta…)"><button class="btn s" data-on="addFalta" data-arg="${p.id}">Reportar</button></div>
+      <h3>Bitácora</h3>${(p.bitacora || []).slice(-8).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}
+      <div class="add"><input id="bt_new" placeholder="Nota del día"><button class="btn s" data-on="addBit" data-arg="${p.id}">Anotar</button></div></section>
+  </div>
+  <div class="cols">
+    <section class="card"><h2>Etapas</h2>${(p.etapas || []).map((e, i) => `<div class="etapa ${e.estado}">${adm ? `<button class="estado-b" data-on="cicloEtapa" data-arg="${p.id}|${i}" aria-label="Cambiar estado de ${esc(e.n)}">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</button>` : `<span class="estado-b">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</span>`}<span>${esc(e.n)}</span>${e.fecha ? `<small>${fechaCorta(e.fecha)}</small>` : ''}</div>`).join('')}
+      ${adm ? '<p class="small muted">Toca el círculo: pendiente → hecho → no aplica.</p>' : ''}</section>
+    <section class="card"><h2>Material ${adm ? `<button class="btn s" data-on="editMat" data-arg="${p.id}">Editar</button>` : ''}</h2>
+      ${(p.materiales || []).length ? `<table class="tabla-s"><tr><th>Material</th><th class="n">Cant.</th><th>Estado</th></tr>${p.materiales.map(m => `<tr><td>${esc(m.item)}</td><td class="n">${esc(m.cantidad)} ${esc(m.unidad || '')}</td><td><span class="tag ${m.estado === 'en sitio' ? 'ok' : m.estado === 'comprado' ? 'info' : ''}">${esc(m.estado || 'por comprar')}</span></td></tr>`).join('')}</table>` : '<p class="vacio">Sin material registrado.</p>'}
+      <h3>Programación del proyecto</h3>${acts.map(a => `<div class="item-r" data-on="${adm ? 'editAct' : ''}" data-arg="${a.id}"><b>${fechaCorta(a.fecha)}</b> · ${esc(a.titulo)} · ${(a.recursos || []).filter(r => recTipo(r) === 'equipo' || recTipo(r) === 'vehiculo').map(recNombre).map(esc).join(', ')}</div>`).join('') || '<p class="vacio">Aún no programado.</p>'}
+      ${adm ? `<div class="fila-btn"><button class="btn s" data-on="entregaMat" data-arg="${p.id}">${icon('truck')} Agendar entrega de material</button></div>` : ''}
+      ${(p.atrasos || []).length ? `<h3>Motivos de atraso</h3>${p.atrasos.map(x => `<div class="item-r"><b>${fechaCorta(x.fecha)}</b> · ${esc(x.motivo)}${x.nota ? ' — ' + esc(x.nota) : ''}</div>`).join('')}` : ''}</section>
+  </div>`;
+}
+async function toggleCk(arg, el) {
+  const [pid, cid] = arg.split('|'), p = proy(pid);
+  const checklist = (p.checklist || []).map(c => c.id === cid ? { ...c, hecho: el.checked, por: el.checked ? S.email : null, ts: el.checked ? new Date().toISOString() : null } : c);
+  await seguro(() => actualizar('proyectos', pid, { checklist }));
+}
+async function agregarEn(pid, campo, inputId, extra) {
+  const v = $('#' + inputId).value.trim(); if (!v) return;
+  const p = proy(pid), lista = [...(p[campo] || []), { id: uid('x'), texto: v, por: S.email, ts: new Date().toISOString(), ...(extra || {}) }];
+  await seguro(() => actualizar('proyectos', pid, { [campo]: lista }), 'Guardado');
+}
+function programarObra(pid) {
+  const p = proy(pid), eqs = recursos().filter(r => r.tipo === 'equipo');
+  openModal(`<h2>Programar ejecución · ${esc(p.codigo)}</h2>
+  <div class="f3"><div><label for="po_eq">Equipo</label><select id="po_eq">${eqs.map(e => `<option value="${e.id}">${esc(e.nombre)}</option>`).join('')}</select></div><div><label for="po_f">Desde</label><input type="date" id="po_f" value="${p.fechaInicio && p.fechaInicio >= hoy() ? p.fechaInicio : L.siguienteLaborable(hoy())}"></div><div><label for="po_n">Días laborables</label><input type="number" min="1" max="60" id="po_n" value="${p.diasEstimados || 1}"></div></div>
+  <label>Herramientas</label>${chkRecursos([], 'po_rec', ['herramienta'])}
+  <label>Personas</label>${chkPersonas([], 'po_per')}
+  <label for="po_ins">Instrucciones para el equipo</label><textarea id="po_ins" rows="2"></textarea>
+  <div id="po_prev"></div>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarObra" data-arg="${pid}">Programar</button></div>`, true);
+  const upd = () => { const r = planObra(pid); $('#po_prev').innerHTML = r.html; };
+  $('#hoja').onchange = upd; $('#po_n').addEventListener('input', upd); upd();
+}
+function planObra(pid) {
+  const p = proy(pid), eq = $('#po_eq').value, n = Math.max(1, Number($('#po_n').value) || 1);
+  const herr = marcados('po_rec').filter(id => recTipo(id) === 'herramienta'), per = marcados('po_per');
+  const dias = []; let d = $('#po_f').value; if (!d) return { html: '', acts: [] };
+  if (!L.esLaborable(d)) d = L.siguienteLaborable(d);
+  while (dias.length < n) { dias.push(d); d = L.siguienteLaborable(d); }
+  const todas = arr('actividades');
+  const acts = dias.map(f => { const j = L.jornada(f); return { id: uid('act'), tipo: 'obra', estado: 'confirmada', titulo: p.codigo + ' · ' + p.tipo, fecha: f, inicio: j[0], fin: j[1], jornadaCompleta: true, recursos: [eq, ...herr], personas: per, proyectoId: pid, clienteSigla: p.sigla, lugar: p.lugar || '', instrucciones: $('#po_ins').value.trim(), creado: new Date().toISOString(), creadoPor: S.email }; });
+  const choques = acts.map(a => ({ a, c: L.conflictos(a, todas) })).filter(x => x.c.length);
+  const html = `<div class="aviso ${choques.length ? 'mal' : 'ok'}"><div><b>${dias.length} día(s):</b> ${dias.map(fechaCorta).join(', ')}${choques.length ? `<div><b>No se puede programar. Ocupado:</b>${choques.map(x => `<div>• ${fechaCorta(x.a.fecha)}: ${x.c.map(c => esc(c.act.titulo) + ' (' + [...c.recursos.map(recNombre), ...c.personas.map(persona)].map(esc).join(', ') + ')').join('; ')}</div>`).join('')}</div>` : '<div>Sin cruces. Se saltan domingos y festivos.</div>'}</div></div>`;
+  return { html, acts, choques };
+}
+function editMat(pid) {
+  const p = proy(pid);
+  leerPrivado(pid).then(priv => {
+    const costos = priv.items || {};
+    const fila = m => `<tr data-id="${m.id}"><td><input class="m-i" value="${esc(m.item)}"></td><td><input class="m-c" inputmode="decimal" value="${esc(m.cantidad)}" style="width:70px"></td><td><input class="m-u" value="${esc(m.unidad || '')}" style="width:60px" placeholder="und"></td><td><select class="m-e">${['por comprar', 'comprado', 'en sitio'].map(e => `<option${(m.estado || 'por comprar') === e ? ' selected' : ''}>${e}</option>`).join('')}</select></td><td><input class="m-p" value="${esc((costos[m.id] || {}).proveedor || '')}" placeholder="Proveedor"></td><td><input class="m-$" inputmode="numeric" value="${esc((costos[m.id] || {}).costo || '')}" placeholder="Costo" style="width:100px"></td></tr>`;
+    openModal(`<h2>Material · ${esc(p.codigo)}</h2><p class="small muted">Material, cantidad y estado los ve el equipo. <b>Proveedor y costo solo los ven los administradores.</b></p>
+    <div class="track-wrap"><table class="tabla-s ed" id="mt"><tr><th>Material</th><th>Cant.</th><th>Und.</th><th>Estado</th><th>Proveedor</th><th>Costo</th></tr>${(p.materiales || []).map(fila).join('')}${fila({ id: uid('m'), item: '', cantidad: '' })}</table></div>
+    <button class="btn s" data-on="filaMat">+ Fila</button>
+    <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarMat" data-arg="${pid}">Guardar</button></div>`, true);
+    editMat.fila = fila;
+  }).catch(() => toast('No se pudieron leer los costos', 'mal'));
+}
+async function guardarMat(pid) {
+  const mats = [], costos = {};
+  document.querySelectorAll('#mt tr[data-id]').forEach(tr => { const item = tr.querySelector('.m-i').value.trim(); if (!item) return; const id = tr.dataset.id; mats.push({ id, item, cantidad: tr.querySelector('.m-c').value.trim(), unidad: tr.querySelector('.m-u').value.trim(), estado: tr.querySelector('.m-e').value }); const pr = tr.querySelector('.m-p').value.trim(), c = tr.querySelector('.m-\\$').value.trim(); if (pr || c) costos[id] = { proveedor: pr, costo: c }; });
+  closeModal();
+  await seguro(async () => { await actualizar('proyectos', pid, { materiales: mats }); await guardarPrivado(pid, { items: costos }); }, 'Material guardado');
+}
+
+/* ================= PROGRAMACIÓN (link público) ================= */
+function contenidoDia(f) {
+  return actsDia(f).filter(a => a.estado !== 'provisional' && a.tipo !== 'personal' && ((a.recursos || []).some(r => ['equipo', 'vehiculo'].includes(recTipo(r))) || (a.personas || []).length)).map(a => {
+    const p = a.proyectoId && proy(a.proyectoId), cli = S.data.clientes.get(a.clienteSigla) || {};
+    return { hora: a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin), equipo: (a.recursos || []).filter(r => ['equipo', 'vehiculo'].includes(recTipo(r))).map(recNombre).join(' + '), personas: (a.personas || []).map(persona), tipo: L.TIPOS_ACT[a.tipo], titulo: a.titulo, codigo: p ? p.codigo : '', tipoProyecto: p ? p.tipo : '', cliente: a.clienteSigla ? cliNombre(a.clienteSigla) : '', zona: cli.zona ? L.ZONA_CORTA[cli.zona] : '', lugar: a.lugar || (p && p.lugar) || '', herramientas: (a.recursos || []).filter(r => recTipo(r) === 'herramienta').map(recNombre), material: p ? (p.materiales || []).map(m => ({ item: m.item, cantidad: (m.cantidad + ' ' + (m.unidad || '')).trim(), estado: m.estado || 'por comprar' })) : [], instrucciones: a.instrucciones || '', fueraHorario: !!a.fueraHorario };
+  });
+}
+function linkPublico() { const t = cfg('general').publicToken; return t ? new URL('programacion.html?t=' + t, location.href).href : ''; }
+function vProgramacion() {
+  const f = st.fechaProg, items = contenidoDia(f), pub = (cfg('publicacion').dias || {})[f], adm = esAdmin();
+  const cambios = pub && JSON.stringify(pub.items) !== JSON.stringify(items);
+  const link = linkPublico();
+  return `<div class="barra"><div class="grupo"><button class="btn" data-on="progNav" data-arg="-1" aria-label="Día anterior">‹</button><button class="btn" data-on="progNav" data-arg="1" aria-label="Día siguiente">›</button></div><h1 class="tit-v">Programación · ${fechaLarga(f)}</h1><input type="date" value="${f}" data-change="progFecha" aria-label="Fecha"></div>
+  ${adm ? `<div class="card pub"><div>${pub ? `<span class="tag ${cambios ? 'warn' : 'ok'}">${cambios ? 'Hay cambios sin publicar' : 'Publicada'}</span> <span class="small muted">${new Date(pub.publicado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</span>` : '<span class="tag warn">Sin publicar</span> <span class="small muted">Meta: 3:00 pm del día anterior</span>'}</div>
+    <div class="fila-btn"><button class="btn p" data-on="publicarDia" data-arg="${f}">${pub ? 'Actualizar publicación' : 'Publicar'}</button>${link ? `<button class="btn" data-on="copiarLink">${icon('copy')} Copiar link</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensajeWA(f, items, link))}">${icon('wa')} Enviar por WhatsApp</a>` : ''}</div>
+    ${link ? `<div class="small muted">Link para el equipo (no necesita cuenta): <span class="mono">${esc(link)}</span></div>` : ''}</div>` : ''}
+  ${items.length ? `<div class="grid-p">${items.map(cardProg).join('')}</div>` : '<p class="vacio">No hay actividades de equipos para este día.</p>'}`;
+}
+function cardProg(i) {
+  return `<div class="card prog"><div class="p-top"><b class="eqn">${esc(i.equipo || 'Asignación')}</b><span class="tag">${esc(i.hora)}</span>${i.fueraHorario ? '<span class="tag warn">Fuera de horario</span>' : ''}</div>
+  <div class="p-desc">${i.codigo ? `<span class="codigo">${esc(i.codigo)}</span> ` : ''}${esc(i.codigo && i.titulo.startsWith(i.codigo) ? i.tipoProyecto : i.titulo)}</div>
+  <div class="meta">${esc(i.cliente)}${i.zona ? ' · ' + esc(i.zona) : ''}</div>
+  ${i.lugar ? `<a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(i.lugar)}">${icon('pin')} ${esc(i.lugar)}</a>` : ''}
+  ${i.personas.length ? `<div class="small"><b>Personal:</b> ${i.personas.map(esc).join(', ')}</div>` : ''}
+  ${i.herramientas.length ? `<div class="small"><b>Herramienta:</b> ${i.herramientas.map(esc).join(', ')}</div>` : ''}
+  ${i.material.length ? `<div class="small"><b>Material:</b> ${i.material.map(m => esc(m.item) + ' (' + esc(m.cantidad) + ')').join(', ')}</div>` : ''}
+  ${i.instrucciones ? `<div class="instr">${esc(i.instrucciones)}</div>` : ''}</div>`;
+}
+function mensajeWA(f, items, link) { return `*Programación ${fechaLarga(f)}*\n` + items.map(i => `\n• *${i.equipo || 'Asignación'}* (${i.hora}): ${i.codigo ? i.codigo + ' ' : ''}${i.titulo}${i.lugar ? '\n  ' + i.lugar : ''}`).join('') + `\n\nDetalle completo: ${link}`; }
+async function publicarDia(f) {
+  let g = cfg('general');
+  if (!g.publicToken) { g = { ...g, id: 'general', publicToken: tokenNuevo() }; await guardar('config', g); }
+  const prev = cfg('publicacion').dias || {}, dias = {};
+  Object.entries(prev).forEach(([k, v]) => { if (k >= hoy()) dias[k] = v; });
+  dias[f] = { items: contenidoDia(f), publicado: new Date().toISOString() };
+  await seguro(async () => {
+    await guardar('config', { id: 'publicacion', dias });
+    await publicar(g.publicToken, { empresa: CONFIG.nombreApp, dias: Object.fromEntries(Object.entries(dias).map(([k, v]) => [k, { titulo: fechaLarga(k), items: v.items, publicado: v.publicado }])) });
+  }, 'Programación publicada');
+}
+const tokenNuevo = () => [...crypto.getRandomValues(new Uint8Array(18))].map(b => b.toString(36).padStart(2, '0')).join('').slice(0, 28);
+
+/* ================= AJUSTES ================= */
+function vAjustes() {
+  const us = arr('usuarios').sort((a, b) => (a.nombre || a.id).localeCompare(b.nombre || b.id));
+  const cs = arr('clientes').sort((a, b) => a.sigla.localeCompare(b.sigla));
+  const rs = recursos(true), link = linkPublico();
+  return `<h1 class="tit-v">Ajustes</h1>
+  <div class="cols">
+  <section class="card"><h2>Usuarios <button class="btn s" data-on="editUsuario">+ Usuario</button></h2>
+    <p class="small muted">Solo los correos de esta lista pueden entrar. Administradores: ven todo, agendan y ven costos. Líderes y técnicos: ven proyectos y programación, marcan el checklist y reportan faltantes. Para delegar en vacaciones, crea un administrador.</p>
+    <div class="item-r"><b>${esc(CONFIG.administradorInicial)}</b> <span class="tag">Administrador principal</span></div>
+    ${us.map(u => `<div class="item-r" data-on="editUsuario" data-arg="${esc(u.id)}"><b>${esc(u.nombre || u.id)}</b> <span class="muted small">${esc(u.id)}</span> <span class="tag">${L.ROLES[u.rol] || u.rol}</span>${u.activo === false ? ' <span class="tag mal">Inactivo</span>' : ''}</div>`).join('')}</section>
+  <section class="card"><h2>Link de programación</h2><p class="small">El equipo lo abre sin cuenta. Si se filtra a alguien externo, genera uno nuevo: el anterior deja de funcionar.</p>
+    ${link ? `<div class="mono small">${esc(link)}</div>` : '<p class="small muted">Se crea al publicar la primera programación.</p>'}
+    <div class="fila-btn">${link ? `<button class="btn s" data-on="copiarLink">Copiar</button>` : ''}<button class="btn s" data-on="regenerarLink">Generar link nuevo</button></div>
+    <h3>Recordatorio diario</h3><p class="small">Alarma en tu Google Calendar de lunes a sábado a las 2:00 pm para publicar la programación antes de las 3:00 pm.</p>
+    <a class="btn s" target="_blank" rel="noopener" href="https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Publicar programación de mañana')}&dates=${ymd(new Date()).replace(/-/g, '')}T140000/${ymd(new Date()).replace(/-/g, '')}T141500&ctz=America/Bogota&recur=${encodeURIComponent('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR')}">${icon('bell')} Crear alarma L–V 2:00 pm</a></section>
+  </div>
+  <section class="card"><h2>Clientes <button class="btn s" data-on="editCliente">+ Cliente</button></h2><p class="small muted">Las siglas se guardan en MAYÚSCULAS. La zona activa el aviso de distancia.</p>
+    <div class="grid-c">${cs.map(c => `<div class="item-c" data-on="editCliente" data-arg="${esc(c.sigla)}"><span class="codigo">${esc(c.sigla)}</span> ${c.nombre && c.nombre !== c.sigla ? esc(c.nombre) : '<span class="muted small">sin nombre</span>'} ${c.zona ? `<span class="tag">${L.ZONA_CORTA[c.zona]}</span>` : '<span class="tag warn">sin zona</span>'}${c.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}</div>`).join('')}</div></section>
+  <section class="card"><h2>Recursos <button class="btn s" data-on="editRecurso">+ Recurso</button></h2><p class="small muted">Cada recurso se bloquea cuando está agendado: nadie más puede ocuparlo en ese horario.</p>
+    ${rs.map(r => `<div class="item-r" data-on="editRecurso" data-arg="${esc(r.id)}"><b>${esc(r.nombre)}</b> <span class="tag">${L.TIPO_RECURSO[r.tipo]}</span>${r.activo === false ? ' <span class="tag mal">Inactivo</span>' : ''}</div>`).join('')}</section>
+  <p class="small muted">Modo: ${S.modo === 'demo' ? 'demostración (sin Firebase)' : 'Firebase'} · ${esc(S.email)} · ${L.ROLES[S.rol]}</p>
+  ${S.modo === 'demo' ? '<button class="btn d s" data-on="borrarDemo">Borrar datos de demostración</button>' : ''}`;
+}
+function editUsuario(id) {
+  const u = id ? S.data.usuarios.get(id) : { rol: 'tecnico', activo: true };
+  openModal(`<h2>${id ? 'Editar usuario' : 'Nuevo usuario'}</h2><label for="us_e">Gmail</label><input id="us_e" type="email" value="${esc(id || '')}" ${id ? 'disabled' : ''} placeholder="nombre@gmail.com">
+  <label for="us_n">Nombre</label><input id="us_n" value="${esc(u.nombre || '')}"><label for="us_r">Rol</label><select id="us_r">${Object.entries(L.ROLES).map(([k, v]) => `<option value="${k}"${u.rol === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
+  <label class="chk"><input type="checkbox" id="us_a"${u.activo !== false ? ' checked' : ''}> Activo (puede entrar)</label>
+  <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarUsuario" data-arg="${esc(id)}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarUsuario" data-arg="${esc(id || '')}">Guardar</button></div>`);
+}
+function editCliente(id) {
+  const c = id ? S.data.clientes.get(id) : {};
+  openModal(`<h2>${id ? 'Editar cliente' : 'Nuevo cliente'}</h2><div class="f2"><div><label for="cl_s">Sigla</label><input id="cl_s" value="${esc(c.sigla || '')}" ${id ? 'disabled' : ''} style="text-transform:uppercase"></div><div><label for="cl_n">Nombre de la empresa</label><input id="cl_n" value="${esc(c.nombre && c.nombre !== c.sigla ? c.nombre : '')}"></div></div>
+  <label for="cl_z">Zona</label><select id="cl_z"><option value="">— Sin zona —</option>${Object.entries(L.ZONAS).map(([k, v]) => `<option value="${k}"${c.zona === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
+  <label class="chk"><input type="checkbox" id="cl_g"${c.grupo === 'GHT' ? ' checked' : ''}> Pertenece al grupo GHT</label>
+  <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarCliente" data-arg="${esc(id)}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarCliente" data-arg="${esc(id || '')}">Guardar</button></div>`);
+}
+function editRecurso(id) {
+  const r = id ? S.data.recursos.get(id) : { tipo: 'herramienta', activo: true };
+  openModal(`<h2>${id ? 'Editar recurso' : 'Nuevo recurso'}</h2><label for="rc_n">Nombre</label><input id="rc_n" value="${esc(r.nombre || '')}"><label for="rc_t">Tipo</label><select id="rc_t">${Object.entries(L.TIPO_RECURSO).map(([k, v]) => `<option value="${k}"${r.tipo === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
+  <label class="chk"><input type="checkbox" id="rc_a"${r.activo !== false ? ' checked' : ''}> Activo</label>
+  <div class="fila-btn">${id && id !== 'yo' ? `<button class="btn d" data-on="borrarRecurso" data-arg="${esc(id)}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarRecurso" data-arg="${esc(id || '')}">Guardar</button></div>`);
+}
+function confirmar(texto, accion, etiqueta) {
+  openModal(`<h2>¿Seguro?</h2><p>${texto}</p><div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn d-fill" id="cf_ok">${etiqueta || 'Eliminar'}</button></div>`);
+  $('#cf_ok').onclick = async () => { closeModal(); await accion(); };
+}
+
+/* ================= Acciones (delegación de eventos) ================= */
+const H = {
+  cerrar: closeModal, salirApp: () => salir(),
+  entrarGoogle: () => entrar().catch(e => toast(e.code === 'auth/unauthorized-domain' ? 'Falta autorizar este dominio en Firebase (ver guía, paso 4).' : 'No se pudo iniciar sesión.', 'mal')),
+  entrarDemoBtn: () => { const e = $('#demoMail').value.trim().toLowerCase(); if (!e) return; entrarDemo(e); fase = 'app'; leerHash(); render(); },
+  sembrar: async () => {
+    const ops = L.RECURSOS_INICIALES.map(([id, nombre, tipo], i) => ({ col: 'recursos', obj: { id, nombre, tipo, activo: true, orden: i } }))
+      .concat(L.SIGLAS_INICIALES.filter(s => !S.data.clientes.get(s)).map(s => ({ col: 'clientes', obj: { id: s, sigla: s, nombre: s, zona: '', grupo: '' } })));
+    if (!cfg('general').publicToken) ops.push({ col: 'config', obj: { id: 'general', publicToken: tokenNuevo() } });
+    await seguro(() => lote(ops), 'Datos iniciales cargados');
+  },
+  libre: () => libre(), capturar, guardarNota,
+  nuevaAct: arg => editAct(null, arg === 'provisional' ? { estado: 'provisional', fecha: hoy() } : null),
+  nuevaActFecha: f => editAct(null, { estado: 'provisional', fecha: f }),
+  editAct: id => { if (id) editAct(id); }, guardarAct,
+  borrarAct: id => confirmar('Se eliminará esta actividad y se liberará su espacio.', () => seguro(() => borrar('actividades', id), 'Actividad eliminada')),
+  ponerHora: arg => { const [h, d] = arg.split('|'); $('#fa_jor').checked = false; $('#fa_ini').value = h; $('#fa_fin').value = fromMin(toMin(h) + Number(d)); revisarAct(); },
+  pista: (id, el, ev) => {
+    if (ev.target !== el && !ev.target.classList.contains('jor') && !ev.target.classList.contains('ahora')) return;
+    if (!esAdmin()) return;
+    const rect = el.getBoundingClientRect(), r0 = Number(el.dataset.r0), span = Number(el.dataset.span);
+    let m = r0 + (ev.clientX - rect.left) / rect.width * span; m = Math.floor(m / 30) * 30;
+    editAct(null, { fecha: el.dataset.fecha, inicio: fromMin(m), fin: fromMin(m + 60), recursos: id ? [id] : [] });
+  },
+  celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
+  despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
+  despModo: m => { st.modoDesp = m; render(); },
+  irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
+  mesNav: n => { const [y, m] = st.mes.split('-').map(Number); st.mes = n === '0' ? mesStr(new Date()) : mesStr(new Date(y, m - 1 + Number(n), 1)); ir('calendario/' + st.mes); },
+  programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
+  provisionalNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, estado: 'provisional', fecha: hoy() }); },
+  estadoNota: arg => { const [id, e] = arg.split('|'); seguro(() => actualizar('bandeja', id, { estado: e }), e === 'hecho' ? 'Marcado como hecho' : 'Descartado'); },
+  nuevoProy: id => nuevoProy(id || null), guardarProy: id => guardarProy(id || null),
+  borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
+  filtroP: f => { st.filtro = f; render(); },
+  addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
+  addFalta: pid => agregarEn(pid, 'faltantes', 'fl_new', { resuelto: false }),
+  addBit: pid => agregarEn(pid, 'bitacora', 'bt_new'),
+  resolverFalta: arg => { const [pid, fid] = arg.split('|'); const p = proy(pid); seguro(() => actualizar('proyectos', pid, { faltantes: p.faltantes.map(f => f.id === fid ? { ...f, resuelto: true, resueltoPor: S.email } : f) })); },
+  cicloEtapa: arg => { const [pid, i] = arg.split('|'), p = proy(pid), et = p.etapas.map((e, k) => k === Number(i) ? { ...e, estado: e.estado === 'pendiente' ? 'hecho' : e.estado === 'hecho' ? 'na' : 'pendiente', fecha: e.estado === 'pendiente' ? hoy() : null } : e); seguro(() => guardar('proyectos', { ...p, etapas: et })); },
+  programarObra, guardarObra: async pid => { const r = planObra(pid); if (r.choques.length) return toast('Hay días ocupados. Cambia equipo, fecha o herramientas.', 'mal'); if (!r.acts.length) return; closeModal(); await seguro(() => lote(r.acts.map(a => ({ col: 'actividades', obj: a }))), `${r.acts.length} día(s) programados`); },
+  entregaMat: pid => { const p = proy(pid); editAct(null, { tipo: 'entrega', titulo: 'Entrega de material ' + p.codigo, proyectoId: pid, clienteSigla: p.sigla, lugar: p.lugar || '', recursos: ['carro'], fecha: L.siguienteLaborable(hoy()) }); },
+  motivoAtraso: pid => { openModal(`<h2>Motivo del atraso</h2><label for="ma_m">Motivo</label><select id="ma_m">${L.MOTIVOS_ATRASO.map(m => `<option>${m}</option>`).join('')}</select><label for="ma_n">Detalle</label><input id="ma_n"><div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarMotivo" data-arg="${pid}">Guardar</button></div>`); },
+  guardarMotivo: pid => { const p = proy(pid); const a = [...(p.atrasos || []), { fecha: hoy(), motivo: $('#ma_m').value, nota: $('#ma_n').value.trim(), por: S.email }]; closeModal(); seguro(() => guardar('proyectos', { ...p, atrasos: a }), 'Motivo registrado'); },
+  editMat, guardarMat, filaMat: () => { const t = $('#mt'); t.insertAdjacentHTML('beforeend', editMat.fila({ id: uid('m'), item: '', cantidad: '' })); },
+  progNav: n => { st.fechaProg = ymd(addDays(parseD(st.fechaProg), Number(n))); ir('programacion/' + st.fechaProg); },
+  publicarDia, copiarLink: async () => { try { await navigator.clipboard.writeText(linkPublico()); toast('Link copiado'); } catch (e) { toast('Copia el link manualmente'); } },
+  regenerarLink: () => confirmar('El link actual dejará de funcionar. Tendrás que enviar el nuevo al equipo y volver a publicar.', async () => { await seguro(() => guardar('config', { ...cfg('general'), id: 'general', publicToken: tokenNuevo() }), 'Link nuevo creado. Vuelve a publicar la programación.'); }, 'Generar nuevo'),
+  editUsuario: id => editUsuario(id || null),
+  guardarUsuario: async id => { const e = (id || $('#us_e').value).trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Correo no válido', 'mal'); closeModal(); await seguro(() => guardar('usuarios', { id: e, nombre: $('#us_n').value.trim(), rol: $('#us_r').value, activo: $('#us_a').checked }), 'Usuario guardado'); },
+  borrarUsuario: id => confirmar('Esta persona ya no podrá entrar.', () => seguro(() => borrar('usuarios', id), 'Usuario eliminado')),
+  editCliente: id => editCliente(id || null),
+  guardarCliente: async id => { const s = (id || $('#cl_s').value).trim().toUpperCase().replace(/\s+/g, ''); if (!s) return toast('Escribe la sigla', 'mal'); if (!id && S.data.clientes.get(s)) return toast('Esa sigla ya existe', 'mal'); closeModal(); await seguro(() => guardar('clientes', { id: s, sigla: s, nombre: $('#cl_n').value.trim() || s, zona: $('#cl_z').value, grupo: $('#cl_g').checked ? 'GHT' : '' }), 'Cliente guardado'); },
+  borrarCliente: id => confirmar('Se eliminará el cliente ' + esc(id) + '. Los proyectos conservan su código.', () => seguro(() => borrar('clientes', id), 'Cliente eliminado')),
+  editRecurso: id => editRecurso(id || null),
+  guardarRecurso: async id => { const n = $('#rc_n').value.trim(); if (!n) return toast('Escribe el nombre', 'mal'); closeModal(); const prev = id ? S.data.recursos.get(id) : {}; await seguro(() => guardar('recursos', { ...prev, id: id || uid('rec'), nombre: n, tipo: $('#rc_t').value, activo: $('#rc_a').checked }), 'Recurso guardado'); },
+  borrarRecurso: id => confirmar('Se eliminará el recurso. Las actividades pasadas conservan la referencia.', () => seguro(() => borrar('recursos', id), 'Recurso eliminado')),
+  borrarDemo: () => confirmar('Se borrarán todos los datos de demostración de este navegador.', async () => { localStorage.removeItem('ips-demo'); location.reload(); }, 'Borrar'),
+};
+const CH = {
+  despFecha: (a, el) => { if (el.value) { st.fecha = el.value; ir('despacho/' + el.value); } },
+  progFecha: (a, el) => { if (el.value) { st.fechaProg = el.value; ir('programacion/' + el.value); } },
+  toggleHerr: (a, el) => { st.herr = el.checked; render(); },
+  tipoF: (a, el) => { st.tipoF = el.value; render(); },
+  toggleCk,
+};
+document.addEventListener('click', e => { const el = e.target.closest('[data-on]'); if (!el || !el.dataset.on) return; const fn = H[el.dataset.on]; if (!fn) return; if (el.tagName === 'A' && !el.getAttribute('href')) e.preventDefault(); fn(el.dataset.arg, el, e); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el.dataset.arg, el, e); });
+document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarP') { st.q = el.value; clearTimeout(H.qT); H.qT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarP"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
+$('#fab').addEventListener('click', () => {
+  openModal(`<h2>Agregar</h2><div class="menu-fab"><button class="btn grande" data-on="capturar">${icon('plus')}<span><b>Nota rápida</b><small>Lo que te pidieron, sin fecha</small></span></button>
+  <button class="btn grande" data-on="nuevaAct" data-arg="provisional">${icon('hold')}<span><b>Reserva provisional</b><small>Aparta el espacio mientras confirmas</small></span></button>
+  <button class="btn grande" data-on="nuevaAct">${icon('cal')}<span><b>Actividad</b><small>Visita, reunión, entrega, compra…</small></span></button>
+  <button class="btn grande" data-on="libre">${icon('search')}<span><b>¿Estoy libre?</b><small>Antes de decir que sí</small></span></button></div>`);
+});
