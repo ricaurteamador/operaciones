@@ -14,7 +14,7 @@ export async function iniciar(onChange, onAuth) {
   onChangeCb = onChange;
   window.addEventListener('online', () => { S.online = true; onChange('red'); });
   window.addEventListener('offline', () => { S.online = false; onChange('red'); });
-  if (!configurado()) return iniciarDemo(onAuth);
+  if (!configurado()) return Promise.resolve().then(() => iniciarDemo(onAuth)); // después de cargar todo el módulo
   S.modo = 'firebase';
   const [appM, authM, fsM] = await Promise.all([import(SDK + 'firebase-app.js'), import(SDK + 'firebase-auth.js'), import(SDK + 'firebase-firestore.js')]);
   FB = { ...appM, ...authM, ...fsM };
