@@ -60,13 +60,37 @@ export function festivos(y) {
 export const esFestivo = fecha => festivos(Number(fecha.slice(0, 4)))[fecha] || null;
 
 /* ---------- Catálogos ---------- */
-export const TIPOS_PROYECTO = ['Seguridad – Alarmas', 'Seguridad – Cámaras (CCTV)', 'Seguridad contra incendios', 'Tecnología', 'Datos y seguridad', 'Soporte', 'Mantenimiento'];
+export const TIPOS_PROYECTO = ['Seguridad – Alarmas', 'Seguridad – Cámaras (CCTV)', 'Seguridad contra incendios', 'Tecnología', 'Datos y seguridad', 'Soporte', 'Mantenimiento', 'Visita técnica / propuesta'];
 export const ETAPAS = ['Propuesta', 'Acta aprobada por cliente', 'Cronograma', 'Compra material de tecnología', 'Material de ferretería', 'Alquiler de andamios (si se requiere)', 'Entrega en sitio', 'Ejecución', 'Pruebas', 'Entrega administrativa final', 'Facturación'];
 export const PLANTILLAS = {
   'Seguridad – Cámaras (CCTV)': ['Instalación de cableado estructurado (tubería, cableado, soportes)', 'Instalación de dispositivos – cámaras', 'Configuración de los dispositivos', 'Orden de servicio del día de trabajo', 'Pruebas de conectividad', 'Pruebas de visual', 'Validar enfoque con el jefe de seguridad', 'Validar si es proyecto GHT o de la empresa cliente', 'Registro fotográfico de avances', 'Registro fotográfico final', 'Orden de servicio final'],
   _general: ['Revisión en sitio / levantamiento', 'Instalación', 'Configuración', 'Pruebas', 'Orden de servicio del día de trabajo', 'Validar si es proyecto GHT o de la empresa cliente', 'Registro fotográfico de avances', 'Registro fotográfico final', 'Orden de servicio final']
 };
 export const plantillaPara = tipo => PLANTILLAS[tipo] || PLANTILLAS._general;
+/* Modelos a la mano: al crear o editar un proyecto se carga uno y se ajusta a mano. */
+export const VACIO = 'Vacío (lo escribo yo)';
+export const MODELOS_CHECKLIST = {
+  'Instalación de cámaras (CCTV)': PLANTILLAS['Seguridad – Cámaras (CCTV)'],
+  'Mantenimiento preventivo de cámaras': ['Orden de servicio del día de trabajo', 'Revisión del estado físico de cámaras y soportes', 'Limpieza de cámaras (domos y lentes)', 'Revisión de conectores, cableado y fuentes', 'Verificar grabación en DVR/NVR y estado del disco', 'Revisar fecha y hora del sistema', 'Ajuste de enfoque y ángulos', 'Validar visual con el jefe de seguridad', 'Registro fotográfico antes y después', 'Informe de hallazgos y recomendaciones', 'Orden de servicio final'],
+  'Mantenimiento preventivo general': ['Orden de servicio del día de trabajo', 'Inspección del estado de los equipos', 'Limpieza de equipos', 'Revisión de conexiones y alimentación eléctrica', 'Pruebas de funcionamiento', 'Registro fotográfico antes y después', 'Informe de hallazgos y recomendaciones', 'Orden de servicio final'],
+  'Visita técnica / levantamiento': ['Confirmar la visita con el cliente', 'Recorrido del sitio con el responsable', 'Levantar requerimientos del cliente', 'Tomar medidas y rutas de cableado', 'Identificar puntos de energía y red', 'Registro fotográfico del sitio', 'Validar si es proyecto GHT o de la empresa cliente', 'Elaborar la propuesta formal', 'Enviar la propuesta al cliente'],
+  'Soporte técnico': ['Entender la falla reportada', 'Diagnóstico en sitio', 'Solución o corrección', 'Pruebas de funcionamiento con el cliente', 'Registro fotográfico', 'Orden de servicio final'],
+  'Instalación general': PLANTILLAS._general,
+  [VACIO]: []
+};
+export const MODELOS_ETAPAS = {
+  'Proyecto completo': ETAPAS,
+  'Mantenimiento': ['Programar fecha con el cliente', 'Ejecución', 'Informe y orden de servicio', 'Entrega administrativa final', 'Facturación'],
+  'Visita y propuesta': ['Agendar visita', 'Visita y levantamiento de información', 'Elaboración de la propuesta', 'Envío de la propuesta al cliente', 'Respuesta del cliente'],
+  'Soporte': ['Recepción del caso', 'Ejecución', 'Solución y pruebas', 'Orden de servicio final', 'Facturación'],
+  [VACIO]: []
+};
+export const modeloPorTipo = tipo => ({
+  'Seguridad – Cámaras (CCTV)': ['Instalación de cámaras (CCTV)', 'Proyecto completo'],
+  'Mantenimiento': ['Mantenimiento preventivo general', 'Mantenimiento'],
+  'Soporte': ['Soporte técnico', 'Soporte'],
+  'Visita técnica / propuesta': ['Visita técnica / levantamiento', 'Visita y propuesta']
+}[tipo] || ['Instalación general', 'Proyecto completo']);
 export const TIPOS_ACT = { visita: 'Visita a cliente', reunion: 'Reunión', obra: 'Ejecución de proyecto', entrega: 'Entrega de material (carro)', compra: 'Compra de material', empresa: 'Pendiente de la empresa', personal: 'Personal', otro: 'Otro' };
 export const ZONAS = { centro: 'Zona centro (Chía)', norte: 'Zona norte (Tocancipá, Gachancipá, Ubaté, Nemocón, Zipaquirá)', occidente: 'Zona occidente (Puente Piedra, Facatativá, El Rosal)', antioquia: 'Zona Antioquia (La Ceja, Rionegro, Medellín)', otra: 'Otra' };
 export const ZONA_CORTA = { centro: 'Centro', norte: 'Norte', occidente: 'Occidente', antioquia: 'Antioquia', otra: 'Otra' };
