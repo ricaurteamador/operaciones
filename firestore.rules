@@ -15,15 +15,34 @@ service cloud.firestore {
     match /config/{id}     { allow read: if isMember(); allow write: if isAdmin(); }
     match /actividades/{id}{ allow read: if isMember(); allow write: if isAdmin(); }
     match /bandeja/{id}    { allow read, write: if isAdmin(); }
+    // Maletas: movimientos de entrega y devolución (cualquier miembro registra; solo el admin corrige).
+    match /maletas/{id}    { allow read: if isMember(); allow create: if isMember() && request.resource.data.por == email(); allow update, delete: if isAdmin(); }
+    // Alertas: cada miembro deja sus eventos; solo el administrador los lee.
+    match /eventos/{id}    { allow read, delete: if isAdmin(); allow create: if isMember() && request.resource.data.por == email(); }
+    // Quién está en la app ahora: cada uno escribe solo su propio registro.
+    match /presencia/{e}   { allow read: if isAdmin(); allow write: if isMember() && e == email(); }
 
     match /proyectos/{id} {
-      allow read: if isMember();
+      // Líderes y técnicos solo ven los proyectos donde están asignados (campo "asignados").
+      function asignadoEn(d) { return isMember() && email() in d.asignados; }
+      allow read: if isAdmin() || asignadoEn(resource.data);
       allow create, delete: if isAdmin();
-      // Líderes y técnicos solo pueden tocar el checklist, lo que falta y la bitácora.
-      allow update: if isAdmin() || (isMember() &&
+      // Y solo pueden tocar el checklist, lo que falta y la bitácora.
+      allow update: if isAdmin() || (asignadoEn(resource.data) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checklist', 'faltantes', 'bitacora', 'actualizado', 'actualizadoPor']));
       // Costos y proveedores: solo administradores.
       match /privado/{doc} { allow read, write: if isAdmin(); }
+      // Fotos del registro de campo.
+      match /fotos/{f} {
+        function proyecto() { return get(/databases/$(database)/documents/proyectos/$(id)).data; }
+        allow read: if isAdmin() || asignadoEn(proyecto());
+        // La foto completa va a Google Drive; aquí queda la miniatura (y la imagen solo mientras se sube a Drive).
+        allow create: if (isAdmin() || asignadoEn(proyecto())) && request.resource.data.por == email()
+          && (!('img' in request.resource.data) || (request.resource.data.img is string && request.resource.data.img.size() < 1000000));
+        allow update: if (isAdmin() || (isMember() && resource.data.por == email()))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['img', 'driveId', 'carpeta']);
+        allow delete: if isAdmin() || (isMember() && resource.data.por == email());
+      }
     }
 
     // Programación pública: se lee con el link (sin cuenta), no se puede listar.
