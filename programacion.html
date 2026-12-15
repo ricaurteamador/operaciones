@@ -23,7 +23,7 @@ const hoy = (() => { const d = new Date(); return d.getFullYear() + '-' + String
 let sel = null, datos = null;
 async function cargar() {
   $('#red').hidden = navigator.onLine;
-  if (!/^[a-z0-9]{16,40}$/.test(token)) return error('Este link no es válido. Pide el link actualizado a tu coordinador.');
+  if (!/^[a-z0-9]{10,40}$/.test(token)) return error('Este link no es válido. Pide el link actualizado a tu coordinador.');
   try {
     let doc;
     if (CONFIG.firebase && CONFIG.firebase.projectId) {
