@@ -1,6 +1,6 @@
 import { CONFIG } from './config.js';
 import * as L from './logic.js';
-import { S, iniciar, entrar, entrarDemo, salir, guardar, actualizar, borrar, lote, leerPrivado, guardarPrivado, publicar, configurado, escucharFotos, guardarFoto, borrarFoto } from './data.js';
+import { S, iniciar, entrar, entrarDemo, salir, guardar, actualizar, borrar, lote, leerPrivado, guardarPrivado, publicar, configurado, escucharFotos, guardarFoto, borrarFoto, actualizarFoto, tokenSesion } from './data.js';
 const { ymd, parseD, addDays, hoy, toMin, fromMin, fmt12, esc, uid, fechaLarga, DIAS, DIAS3, MESES } = L;
 
 /* ================= Utilidades ================= */
@@ -501,9 +501,27 @@ const FT = { pid: null, lista: [], unsub: null, sel: [], cargando: 0 };
 function asegurarFotos(pid) {
   if (FT.pid === pid) return; if (FT.unsub) FT.unsub();
   FT.pid = pid; FT.lista = []; FT.sel = [];
-  FT.unsub = escucharFotos(pid, l => { FT.lista = l || []; if (st.vista === 'proyecto' && st.proyecto === pid) programarRender(); });
+  FT.unsub = escucharFotos(pid, l => { FT.lista = l || []; if (st.vista === 'proyecto' && st.proyecto === pid) programarRender(); pasarPendientesADrive(pid); });
 }
 const BORR_REG = pid => 'ips-reg-' + pid;
+/* Fotos en Google Drive (servicio de Apps Script del administrador). La miniatura queda en la base de datos para la galería. */
+const driveUrl = () => (cfg('general').driveUrl || '').trim();
+async function drive(accion, datos) {
+  const url = driveUrl(); if (!url || S.modo !== 'firebase') throw new Error('sin-drive');
+  const token = await tokenSesion(); if (!token) throw new Error('sin-sesion');
+  const r = await fetch(url, { method: 'POST', body: JSON.stringify({ ...datos, accion, token }) });
+  const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Error en Drive'); return j;
+}
+const nombreFoto = (n, i) => { const d = new Date(), z = x => String(x).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}-${z(d.getMinutes())} ${persona(S.email)}${n > 1 ? ' ' + (i + 1) : ''}`; };
+let pasando = false;
+async function pasarPendientesADrive(pid) { // fotos guardadas sin señal (o antes de conectar Drive): se suben y se quita la copia pesada
+  if (pasando || !driveUrl() || !S.online || S.modo !== 'firebase') return;
+  const pend = FT.lista.filter(f => f.img && !f.driveId && (esAdmin() || f.por === S.email)); if (!pend.length) return;
+  pasando = true;
+  try { for (const f of pend) { try { const r = await drive('subir', { proyecto: pid, img: f.img, nota: f.nota || '', nombre: nombreFoto(1, 0) }); await actualizarFoto(pid, f.id, { driveId: r.id, carpeta: r.carpeta }, true); } catch (e) { console.warn('drive', e); break; } } }
+  finally { pasando = false; }
+}
+const verCache = new Map();
 function registroCampo(p) {
   asegurarFotos(p.id);
   let draft = ''; try { draft = localStorage.getItem(BORR_REG(p.id)) || ''; } catch (e) {}
@@ -513,7 +531,7 @@ function registroCampo(p) {
     <textarea id="bt_new" rows="4" data-pid="${p.id}" placeholder="Escribe aquí lo que levantaste en sitio">${esc(draft)}</textarea>
     ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it"><img src="${f.mini}" alt="Foto por guardar ${i + 1}"><button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
     <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos<input type="file" id="ft_in" accept="image/*" multiple hidden data-change="fotosSel"></label><span class="sp"></span><button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button></div>
-    <h3>Fotos <span class="muted small">${FT.lista.length}</span></h3>
+    <h3>Fotos <span class="muted small">${FT.lista.length}</span>${esAdmin() && (FT.lista.find(f => f.carpeta) || {}).carpeta ? ` <a class="lnk small" target="_blank" rel="noopener" href="${esc(FT.lista.find(f => f.carpeta).carpeta)}">Abrir carpeta en Drive</a>` : ''}</h3>
     ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(persona(f.por))}"><img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy"></button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
     <h3>Bitácora</h3>${(p.bitacora || []).slice(-10).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}${b.fotos ? ' · ' + b.fotos + ' foto(s)' : ''}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}`;
 }
@@ -546,7 +564,16 @@ async function guardarRegistro(pid) {
   if (FT.cargando) return toast('Espera a que terminen de procesarse las fotos', 'mal');
   if (ta) ta.value = ''; try { localStorage.removeItem(BORR_REG(pid)); } catch (e) {}
   FT.sel = [];
-  const fallos = []; fotos.forEach(f => guardarFoto(pid, { ...f, nota: texto.slice(0, 200) }).catch(e => { fallos.push(e); console.warn(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para subir fotos a este proyecto.' : 'Una foto no se pudo guardar.', 'mal'); }));
+  const fallos = [], nota = texto.slice(0, 200);
+  const local = f => guardarFoto(pid, { ...f, nota }).catch(e => { fallos.push(e); console.warn(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para subir fotos a este proyecto.' : 'Una foto no se pudo guardar.', 'mal'); });
+  if (fotos.length && driveUrl() && S.online && S.modo === 'firebase') {
+    toast(`Subiendo ${fotos.length} foto(s) a Drive…`); let ok = 0;
+    for (const [i, f] of fotos.entries()) {
+      try { const r = await drive('subir', { proyecto: pid, img: f.img, nota, nombre: nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); ok++; }
+      catch (e) { console.warn('drive', e); await local(f); } // si Drive falla queda guardada y se pasa después
+    }
+    if (ok < fotos.length) toast(`${fotos.length - ok} foto(s) quedaron pendientes de pasar a Drive; se intentará de nuevo.`, 'mal');
+  } else fotos.forEach(local);
   if (texto || fotos.length) {
     const entrada = { id: uid('x'), texto: texto || ('Se agregaron ' + fotos.length + ' foto(s)'), por: S.email, ts: new Date().toISOString(), fotos: fotos.length || null };
     await seguro(() => actualizar('proyectos', pid, { bitacora: [...(p.bitacora || []), entrada] }));
@@ -556,9 +583,12 @@ async function guardarRegistro(pid) {
 }
 function verFoto(id) {
   const f = FT.lista.find(x => x.id === id); if (!f) return;
-  openModal(`<h2>Foto · ${esc(persona(f.por))}</h2><img class="foto-g" src="${f.img}" alt="Foto del registro de campo">
+  const src = f.img || verCache.get(f.id) || f.mini;
+  openModal(`<h2>Foto · ${esc(persona(f.por))}</h2><img class="foto-g" id="ft_grande" src="${src}" alt="Foto del registro de campo">${src === f.mini ? '<p class="small muted" id="ft_cargando">Trayendo la foto de Drive…</p>' : ''}
   <p class="small muted">${tiempoRel(f.ts)}${f.nota ? ' · ' + esc(f.nota) : ''}</p>
-  <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn" href="${f.img}" download="${esc(f.id)}.jpg">Descargar</a><span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+  <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn" id="ft_desc" href="${src}" download="${esc(f.id)}.jpg">Descargar</a>${esAdmin() && f.carpeta ? `<a class="btn" href="${esc(f.carpeta)}" target="_blank" rel="noopener">Abrir carpeta en Drive</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+  if (src === f.mini && f.driveId) drive('ver', { proyecto: FT.pid, archivo: f.driveId }).then(r => { verCache.set(f.id, r.img); const g = $('#ft_grande'); if (g) { g.src = r.img; $('#ft_desc').href = r.img; const c = $('#ft_cargando'); if (c) c.remove(); } })
+    .catch(e => { const c = $('#ft_cargando'); if (c) c.textContent = 'No se pudo traer la foto completa (' + e.message + '). Se muestra la miniatura.'; });
 }
 document.addEventListener('input', e => { if (e.target.id === 'bt_new' && e.target.dataset.pid) { try { localStorage.setItem(BORR_REG(e.target.dataset.pid), e.target.value); } catch (x) {} } });
 function vProyecto() {
@@ -705,6 +735,8 @@ function vAjustes() {
   <section class="card"><h2>Link de programación</h2><p class="small">El equipo lo abre sin cuenta. Si se filtra a alguien externo, genera uno nuevo: el anterior deja de funcionar.</p>
     ${link ? `<div class="mono small">${esc(link)}</div>` : '<p class="small muted">Se crea al publicar la primera programación.</p>'}
     <div class="fila-btn">${link ? `<button class="btn s" data-on="copiarLink">Copiar</button>` : ''}<button class="btn s" data-on="regenerarLink">Generar link nuevo</button></div>
+    <h3>Fotos en Google Drive</h3><p class="small">Dirección del servicio que guarda las fotos en tu Drive (carpeta <b>IPSUPPORT · Proyectos</b>, una subcarpeta por empresa y otra por proyecto). ${driveUrl() ? '<span class="tag ok">Conectado</span>' : '<span class="tag warn">Sin conectar: las fotos quedan en la base de datos</span>'}</p>
+    <div class="add"><input id="aj_drive" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(driveUrl())}"><button class="btn s" data-on="guardarDrive">Guardar</button></div>
     <h3>Recordatorio diario</h3><p class="small">Alarma en tu Google Calendar de lunes a sábado a las 2:00 pm para publicar la programación antes de las 3:00 pm.</p>
     <a class="btn s" target="_blank" rel="noopener" href="https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Publicar programación de mañana')}&dates=${ymd(new Date()).replace(/-/g, '')}T140000/${ymd(new Date()).replace(/-/g, '')}T141500&ctz=America/Bogota&recur=${encodeURIComponent('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR')}">${icon('bell')} Crear alarma L–V 2:00 pm</a></section>
   </div>
@@ -778,7 +810,7 @@ const H = {
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
   editLista, guardarLista, guardarRegistro, verFoto,
   quitarSel: i => { FT.sel.splice(Number(i), 1); render(); },
-  borrarFotoB: id => confirmar('La foto se eliminará para todos.', async () => { try { await borrarFoto(FT.pid, id); toast('Foto eliminada'); } catch (e) { toast('No se pudo eliminar', 'mal'); } }, 'Eliminar'),
+  borrarFotoB: id => confirmar('La foto se eliminará para todos (en Drive queda en la papelera).', async () => { const f = FT.lista.find(x => x.id === id); try { if (f && f.driveId) await drive('borrar', { proyecto: FT.pid, archivo: f.driveId }).catch(e => console.warn(e)); await borrarFoto(FT.pid, id); toast('Foto eliminada'); } catch (e) { toast('No se pudo eliminar', 'mal'); } }, 'Eliminar'),
   addFalta: pid => agregarEn(pid, 'faltantes', 'fl_new', { resuelto: false }),
   addBit: pid => agregarEn(pid, 'bitacora', 'bt_new'),
   resolverFalta: arg => { const [pid, fid] = arg.split('|'); const p = proy(pid); seguro(() => actualizar('proyectos', pid, { faltantes: p.faltantes.map(f => f.id === fid ? { ...f, resuelto: true, resueltoPor: S.email } : f) })); },
@@ -790,6 +822,7 @@ const H = {
   editMat, guardarMat, filaMat: () => { const t = $('#mt'); t.insertAdjacentHTML('beforeend', editMat.fila({ id: uid('m'), item: '', cantidad: '' })); },
   progNav: n => { st.fechaProg = ymd(addDays(parseD(st.fechaProg), Number(n))); ir('programacion/' + st.fechaProg); },
   publicarDia, copiarLink: async () => { try { await navigator.clipboard.writeText(linkPublico()); toast('Link copiado'); } catch (e) { toast('Copia el link manualmente'); } },
+  guardarDrive: async () => { const u = $('#aj_drive').value.trim(); if (u && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u)) return toast('Pega la dirección de la aplicación web (termina en /exec)', 'mal'); await seguro(() => guardar('config', { ...cfg('general'), id: 'general', driveUrl: u }), u ? 'Drive conectado' : 'Drive desconectado'); },
   regenerarLink: () => confirmar('El link actual dejará de funcionar. Tendrás que enviar el nuevo al equipo y volver a publicar.', async () => { await seguro(() => guardar('config', { ...cfg('general'), id: 'general', publicToken: tokenNuevo() }), 'Link nuevo creado. Vuelve a publicar la programación.'); }, 'Generar nuevo'),
   editUsuario: id => editUsuario(id || null),
   guardarUsuario: async id => { const e = (id || $('#us_e').value).trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Correo no válido', 'mal'); closeModal(); await seguro(() => guardar('usuarios', { id: e, nombre: $('#us_n').value.trim(), rol: $('#us_r').value, activo: $('#us_a').checked }), 'Usuario guardado'); },
