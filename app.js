@@ -67,8 +67,8 @@ function sincronizarAsignados() {
   if (!calHecho && S.data.actividades.size + S.data.proyectos.size > 0) { calHecho = true; // una vez por sesión: proyectos con días que aún no tienen bloque
     const ops = [], dels = []; arr('proyectos').filter(p => p.estado === 'activo').forEach(p => { const c = opsCalendario(p); ops.push(...c.ops); dels.push(...c.borrar); });
     if (ops.length) lote(ops).catch(e => console.warn('calendario', e)); dels.forEach(a => borrar('actividades', a.id).catch(() => {}));
-    [1, 2, 3].forEach(n => { const m = S.data.recursos.get('maleta' + n); if (m && !S.data.recursos.get('maleta' + n + '_1')) ops.push({ col: 'recursos', obj: { id: 'maleta' + n + '_1', nombre: 'Maleta de herramienta ' + n + '.1', tipo: 'herramienta', activo: true, de: 'maleta' + n, contenido: [] } }); });
-    const ms = ops.filter(o => o.col === 'recursos'); if (ms.length) lote(ms).catch(e => console.warn('maletas', e));
+    [1, 2, 3].forEach(n => { const m = S.data.recursos.get('maleta' + n); if (m && !cfg('general').maletasPeq && !S.data.recursos.get('maleta' + n + '_1')) ops.push({ col: 'recursos', obj: { id: 'maleta' + n + '_1', nombre: 'Maleta de herramienta ' + n + '.1', tipo: 'herramienta', activo: true, de: 'maleta' + n, contenido: [] } }); });
+    const ms = ops.filter(o => o.col === 'recursos'); if (!cfg('general').maletasPeq) actualizar('config', 'general', { maletasPeq: true }).catch(() => {}); if (ms.length) lote(ms).catch(e => console.warn('maletas', e));
   }
   const m = new Map();
   arr('actividades').forEach(a => { if (!a.proyectoId || a.estado === 'cancelada') return; const s = m.get(a.proyectoId) || new Set(); (a.personas || []).forEach(e => e && s.add(String(e).toLowerCase())); m.set(a.proyectoId, s); });
@@ -247,7 +247,7 @@ function vCalendario() {
 let sucio = false;
 const BORRADOR = 'ips_borrador';
 const modalSucio = () => sucio && $('#modal').classList.contains('on');
-const tituloModal = () => { const h = $('#hoja h2'); return h ? h.textContent.trim() : ''; };
+const tituloModal = () => { const h = $('#hoja h2'), b = $('#hoja .btn.p[data-arg]'); return (h ? h.textContent.trim() : '') + '|' + ((b && b.dataset.arg) || (actCtx && actCtx.id) || ''); };
 function guardarBorrador() {
   const campos = {}; $('#hoja').querySelectorAll('input[id]:not([type=checkbox]):not([type=radio]),textarea[id],select[id]').forEach(el => { if (!el.disabled) campos[el.id] = el.value; });
   try { localStorage.setItem(BORRADOR, JSON.stringify({ titulo: tituloModal(), campos, ts: Date.now() })); } catch (e) {}
@@ -279,6 +279,7 @@ const marcados = n => [...document.querySelectorAll(`input[name="${n}"]:checked`
 let actCtx = {};
 function editAct(id, pre) {
   if (!esAdmin()) return;
+  if (id && !S.data.actividades.get(id)) return toast('La actividad ya no existe', 'mal');
   const a = id ? { ...S.data.actividades.get(id) } : Object.assign({ fecha: st.vista === 'despacho' ? st.fecha : hoy(), tipo: 'visita', estado: 'confirmada', recursos: ['yo'], personas: [], inicio: '', fin: '' }, pre || {});
   if (!a) return;
   actCtx = { id, pre: pre || {} };
@@ -613,7 +614,7 @@ function registroCampo(p) {
 async function comprimir(file, max, q) {
   let src = null;
   try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) {
-    src = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(file); });
+    src = await new Promise((ok, ko) => { const i = new Image(), u = URL.createObjectURL(file); i.onload = () => { URL.revokeObjectURL(u); ok(i); }; i.onerror = e => { URL.revokeObjectURL(u); ko(e); }; i.src = u; });
   }
   const k = Math.min(1, max / Math.max(src.width, src.height)), c = document.createElement('canvas');
   c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
@@ -688,7 +689,7 @@ async function subirFotos(pid, fotos, nota) { // devuelve cuántas quedaron pend
       try { const r = await drive('subir', { proyecto: pid, img: f.img, ext: f.doc ? f.ext : '', nota, nombre: f.doc ? f.nombreArchivo.replace(/\.[^.]+$/, '') : nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); }
       catch (e) { console.warn('drive', e); pend++; local(f); }
     }
-  } else { fotos.forEach(local); pend = S.modo === 'firebase' ? fotos.length : 0; }
+  } else { await Promise.all(fotos.map(local)); pend = S.modo === 'firebase' ? fotos.length : 0; }
   return pend;
 }
 async function guardarRegistro(pid) {
@@ -706,7 +707,7 @@ async function guardarRegistro(pid) {
       catch (e) { console.warn('drive', e); await local(f); } // si Drive falla queda guardada y se pasa después
     }
     if (ok < fotos.length) toast(`${fotos.length - ok} foto(s) quedaron pendientes de pasar a Drive; se intentará de nuevo.`, 'mal');
-  } else fotos.forEach(local);
+  } else await Promise.all(fotos.map(local));
   if (texto || fotos.length) {
     const entrada = { id: uid('x'), texto: texto || ('Se agregaron ' + fotos.length + ' foto(s)'), por: S.email, ts: new Date().toISOString(), fotos: fotos.length || null };
     evento('registro', `guardó un registro de campo${fotos.length ? ' con ' + fotos.length + ' foto(s)' : ''}${texto ? ': ' + texto.slice(0, 120) : ''}`, p);
@@ -850,7 +851,7 @@ function vProgramacion() {
 }
 function cardProg(i) {
   return `<div class="card prog"><div class="p-top"><b class="eqn">${esc(i.equipo || 'Asignación')}</b><span class="tag">${esc(i.hora)}</span>${i.fueraHorario ? '<span class="tag warn">Fuera de horario</span>' : ''}</div>
-  <div class="p-desc">${i.codigo ? `<span class="codigo">${esc(i.codigo)}</span> ` : ''}${esc(i.codigo && i.titulo.startsWith(i.codigo) ? i.tipoProyecto : i.titulo)}</div>
+  <div class="p-desc">${i.codigo ? `<span class="codigo">${esc(i.codigo)}</span> ` : ''}${esc(i.codigo && i.titulo.startsWith(i.codigo) ? (i.titulo.slice(i.codigo.length).replace(/^\s*·\s*/, '') || i.tipoProyecto) : i.titulo)}</div>
   <div class="meta">${esc(i.cliente)}${i.zona ? ' · ' + esc(i.zona) : ''}</div>
   ${i.lugar ? `<a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(i.lugar)}">${icon('pin')} ${esc(i.lugar)}</a>` : ''}
   ${i.personas.length ? `<div class="small"><b>Personal:</b> ${i.personas.map(esc).join(', ')}</div>` : ''}
@@ -892,7 +893,7 @@ function vAjustes() {
     <h3>Fotos en Google Drive</h3><p class="small">Dirección del servicio que guarda las fotos en tu Drive (carpeta <b>IPSUPPORT · Proyectos</b>, una subcarpeta por empresa y otra por proyecto). ${driveUrl() ? '<span class="tag ok">Conectado</span>' : '<span class="tag warn">Sin conectar: las fotos quedan en la base de datos</span>'}</p>
     <div class="add"><input id="aj_drive" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(driveUrl())}"><button class="btn s" data-on="guardarDrive">Guardar</button></div>
     <h3>Recordatorio diario</h3><p class="small">Alarma en tu Google Calendar de lunes a sábado a las 2:00 pm para publicar la programación antes de las 3:00 pm.</p>
-    <a class="btn s" target="_blank" rel="noopener" href="https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Publicar programación de mañana')}&dates=${ymd(new Date()).replace(/-/g, '')}T140000/${ymd(new Date()).replace(/-/g, '')}T141500&ctz=America/Bogota&recur=${encodeURIComponent('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR')}">${icon('bell')} Crear alarma L–V 2:00 pm</a></section>
+    <a class="btn s" target="_blank" rel="noopener" href="https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent('Publicar programación de mañana')}&dates=${ymd(new Date()).replace(/-/g, '')}T140000/${ymd(new Date()).replace(/-/g, '')}T141500&ctz=America/Bogota&recur=${encodeURIComponent('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA')}">${icon('bell')} Crear alarma L–S 2:00 pm</a></section>
   </div>
   <section class="card"><h2>Clientes <button class="btn s" data-on="editCliente">+ Cliente</button></h2><p class="small muted">Las siglas se guardan en MAYÚSCULAS. La zona activa el aviso de distancia.</p>
     <div class="grid-c">${cs.map(c => `<div class="item-c" data-on="editCliente" data-arg="${esc(c.sigla)}"><span class="codigo">${esc(c.sigla)}</span> ${c.nombre && c.nombre !== c.sigla ? esc(c.nombre) : '<span class="muted small">sin nombre</span>'} ${c.zona ? `<span class="tag">${L.ZONA_CORTA[c.zona]}</span>` : '<span class="tag warn">sin zona</span>'}${c.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}</div>`).join('')}</div></section>
