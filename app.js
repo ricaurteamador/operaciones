@@ -1,6 +1,6 @@
 import { CONFIG } from './config.js';
 import * as L from './logic.js';
-import { S, iniciar, entrar, entrarDemo, salir, guardar, actualizar, borrar, lote, leerPrivado, guardarPrivado, publicar, configurado } from './data.js';
+import { S, iniciar, entrar, entrarDemo, salir, guardar, actualizar, borrar, lote, leerPrivado, guardarPrivado, publicar, configurado, escucharFotos, guardarFoto, borrarFoto } from './data.js';
 const { ymd, parseD, addDays, hoy, toMin, fromMin, fmt12, esc, uid, fechaLarga, DIAS, DIAS3, MESES } = L;
 
 /* ================= Utilidades ================= */
@@ -50,11 +50,20 @@ window.addEventListener('beforeunload', e => { if (modalSucio()) { e.preventDefa
 
 /* ================= Arranque ================= */
 let fase = 'cargando';
-iniciar(col => { if (fase === 'app') programarRender(); }, ev => {
+iniciar(col => { if (fase === 'app') { programarRender(); if (['actividades', 'proyectos', 'lote'].includes(col)) programarSync(); } }, ev => {
   fase = ev === 'entrada' ? 'app' : ev === 'no-autorizado' ? 'noaut' : 'login';
   leerHash(); render();
 }).catch(e => { console.error(e); fase = 'error'; render(); });
 let rT = null; function programarRender() { clearTimeout(rT); rT = setTimeout(render, 60); }
+/* Acceso por asignación: cada proyecto guarda en "asignados" los correos de las personas programadas en él.
+   Lo mantiene al día el administrador (automático); las reglas de la base de datos lo usan para mostrar a cada técnico solo sus proyectos. */
+let sT = null; function programarSync() { if (!esAdmin()) return; clearTimeout(sT); sT = setTimeout(sincronizarAsignados, 1500); }
+function sincronizarAsignados() {
+  if (!esAdmin() || !S.listo) return;
+  const m = new Map();
+  arr('actividades').forEach(a => { if (!a.proyectoId || a.estado === 'cancelada') return; const s = m.get(a.proyectoId) || new Set(); (a.personas || []).forEach(e => e && s.add(String(e).toLowerCase())); m.set(a.proyectoId, s); });
+  arr('proyectos').forEach(p => { const nuevo = [...(m.get(p.id) || [])].sort(), viejo = [...(p.asignados || [])].sort(); if (nuevo.join('|') !== viejo.join('|')) actualizar('proyectos', p.id, { asignados: nuevo }).catch(e => console.warn('asignados', e)); });
+}
 setInterval(() => { if (fase === 'app' && !$('#modal').classList.contains('on') && ['hoy', 'despacho'].includes(st.vista)) render(); }, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
@@ -76,7 +85,12 @@ function render() {
   $('#fab').hidden = !esAdmin();
   const V = { hoy: vHoy, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
   const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
+  // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
+  const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
+  document.querySelectorAll('#app input[id]:not([type=checkbox]):not([type=file]):not([type=date]),#app textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
   $('#app').innerHTML = V();
+  for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && !el.value && $('#app').contains(el)) el.value = v; }
+  if (foco) { const f = document.getElementById(foco); if (f) f.focus({ preventScroll: true }); }
   window.scrollTo(0, y); const tw2 = document.querySelector('.track-wrap'); if (tw2 && sx != null) tw2.scrollLeft = sx;
 }
 
@@ -482,6 +496,71 @@ async function guardarProy(id) {
   closeModal(); await seguro(() => lote(ops), 'Proyecto guardado');
   if (!id) ir('proyecto/' + p.id);
 }
+/* ---------- Registro de campo: información levantada + fotos ---------- */
+const FT = { pid: null, lista: [], unsub: null, sel: [], cargando: 0 };
+function asegurarFotos(pid) {
+  if (FT.pid === pid) return; if (FT.unsub) FT.unsub();
+  FT.pid = pid; FT.lista = []; FT.sel = [];
+  FT.unsub = escucharFotos(pid, l => { FT.lista = l || []; if (st.vista === 'proyecto' && st.proyecto === pid) programarRender(); });
+}
+const BORR_REG = pid => 'ips-reg-' + pid;
+function registroCampo(p) {
+  asegurarFotos(p.id);
+  let draft = ''; try { draft = localStorage.getItem(BORR_REG(p.id)) || ''; } catch (e) {}
+  const mio = f => esAdmin() || f.por === S.email;
+  return `<h3>Registro de campo</h3>
+    <label for="bt_new" class="small muted">Información levantada, medidas, novedades del día… y las fotos.</label>
+    <textarea id="bt_new" rows="4" data-pid="${p.id}" placeholder="Escribe aquí lo que levantaste en sitio">${esc(draft)}</textarea>
+    ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it"><img src="${f.mini}" alt="Foto por guardar ${i + 1}"><button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
+    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos<input type="file" id="ft_in" accept="image/*" multiple hidden data-change="fotosSel"></label><span class="sp"></span><button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button></div>
+    <h3>Fotos <span class="muted small">${FT.lista.length}</span></h3>
+    ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(persona(f.por))}"><img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy"></button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
+    <h3>Bitácora</h3>${(p.bitacora || []).slice(-10).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}${b.fotos ? ' · ' + b.fotos + ' foto(s)' : ''}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}`;
+}
+async function comprimir(file, max, q) {
+  let src = null;
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) {
+    src = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(file); });
+  }
+  const k = Math.min(1, max / Math.max(src.width, src.height)), c = document.createElement('canvas');
+  c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return { url: c.toDataURL('image/jpeg', q), w: c.width, h: c.height };
+}
+async function prepararFoto(file) {
+  let g = await comprimir(file, 1400, 0.72);
+  if (g.url.length > 900000) g = await comprimir(file, 1100, 0.6);
+  if (g.url.length > 900000) g = await comprimir(file, 900, 0.5);
+  const m = await comprimir(file, 320, 0.6);
+  return { id: uid('ft'), img: g.url, mini: m.url, w: g.w, h: g.h };
+}
+async function fotosSel(a, el) {
+  const files = [...(el.files || [])].filter(f => /^image\//.test(f.type)); el.value = '';
+  if (!files.length) return;
+  FT.cargando += files.length; render();
+  for (const f of files) { try { FT.sel.push(await prepararFoto(f)); } catch (e) { console.warn(e); toast('No se pudo leer una foto', 'mal'); } FT.cargando--; render(); }
+}
+async function guardarRegistro(pid) {
+  const p = proy(pid), ta = $('#bt_new'), texto = ta ? ta.value.trim() : '', fotos = FT.sel.slice();
+  if (!texto && !fotos.length) return toast('Escribe la información o agrega fotos', 'mal');
+  if (FT.cargando) return toast('Espera a que terminen de procesarse las fotos', 'mal');
+  if (ta) ta.value = ''; try { localStorage.removeItem(BORR_REG(pid)); } catch (e) {}
+  FT.sel = [];
+  const fallos = []; fotos.forEach(f => guardarFoto(pid, { ...f, nota: texto.slice(0, 200) }).catch(e => { fallos.push(e); console.warn(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para subir fotos a este proyecto.' : 'Una foto no se pudo guardar.', 'mal'); }));
+  if (texto || fotos.length) {
+    const entrada = { id: uid('x'), texto: texto || ('Se agregaron ' + fotos.length + ' foto(s)'), por: S.email, ts: new Date().toISOString(), fotos: fotos.length || null };
+    await seguro(() => actualizar('proyectos', pid, { bitacora: [...(p.bitacora || []), entrada] }));
+  }
+  if (!fallos.length) toast(S.online ? 'Registro guardado' + (fotos.length ? ` con ${fotos.length} foto(s)` : '') : 'Guardado. Se enviará cuando haya señal.');
+  render();
+}
+function verFoto(id) {
+  const f = FT.lista.find(x => x.id === id); if (!f) return;
+  openModal(`<h2>Foto · ${esc(persona(f.por))}</h2><img class="foto-g" src="${f.img}" alt="Foto del registro de campo">
+  <p class="small muted">${tiempoRel(f.ts)}${f.nota ? ' · ' + esc(f.nota) : ''}</p>
+  <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn" href="${f.img}" download="${esc(f.id)}.jpg">Descargar</a><span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+}
+document.addEventListener('input', e => { if (e.target.id === 'bt_new' && e.target.dataset.pid) { try { localStorage.setItem(BORR_REG(e.target.dataset.pid), e.target.value); } catch (x) {} } });
 function vProyecto() {
   const p = proy(st.proyecto);
   if (!p) return `<p class="vacio">Proyecto no encontrado.</p><a class="lnk" href="#proyectos">← Proyectos</a>`;
@@ -494,6 +573,7 @@ function vProyecto() {
     <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
     ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><button class="btn p" data-on="programarObra" data-arg="${p.id}">${icon('cal')} Programar ejecución</button></div>` : ''}</section>
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
+  ${adm ? `<p class="small muted acceso">Acceso del personal: ${(p.asignados || []).length ? (p.asignados || []).map(persona).map(esc).join(', ') : 'nadie todavía (se da al programar personas en el proyecto)'}</p>` : ''}
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
   <div class="cols">
     <section class="card"><h2>Checklist <span class="muted small">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</span>${adm ? ` <button class="btn s" data-on="editLista" data-arg="${p.id}|checklist">Editar</button>` : ''}</h2>
@@ -504,8 +584,7 @@ function vProyecto() {
     <section class="card"><h2>Qué falta ${falt.length ? `<span class="tag mal">${falt.length}</span>` : ''}</h2>
       ${falt.map(f => `<div class="falta"><div>${esc(f.texto)}<small>${esc(persona(f.por))} · ${tiempoRel(f.ts)}</small></div>${adm ? `<button class="btn s" data-on="resolverFalta" data-arg="${p.id}|${f.id}">Resuelto</button>` : ''}</div>`).join('') || '<p class="vacio">Nada reportado.</p>'}
       <div class="add"><input id="fl_new" placeholder="Reportar algo que falta (material, herramienta…)"><button class="btn s" data-on="addFalta" data-arg="${p.id}">Reportar</button></div>
-      <h3>Bitácora</h3>${(p.bitacora || []).slice(-8).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}
-      <div class="add"><input id="bt_new" placeholder="Nota del día"><button class="btn s" data-on="addBit" data-arg="${p.id}">Anotar</button></div></section>
+      ${registroCampo(p)}</section>
   </div>
   <div class="cols">
     <section class="card"><h2>Etapas${adm ? ` <button class="btn s" data-on="editLista" data-arg="${p.id}|etapas">Editar</button>` : ''}</h2>${(p.etapas || []).length ? '' : `<p class="vacio">Sin etapas.${adm ? ' Pulsa Editar para escribirlas o cargar un modelo.' : ''}</p>`}${(p.etapas || []).map((e, i) => `<div class="etapa ${e.estado}">${adm ? `<button class="estado-b" data-on="cicloEtapa" data-arg="${p.id}|${i}" aria-label="Cambiar estado de ${esc(e.n)}">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</button>` : `<span class="estado-b">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</span>`}<span>${esc(e.n)}</span>${e.fecha ? `<small>${fechaCorta(e.fecha)}</small>` : ''}</div>`).join('')}
@@ -523,7 +602,7 @@ async function toggleCk(arg, el) {
   await seguro(() => actualizar('proyectos', pid, { checklist }));
 }
 async function agregarEn(pid, campo, inputId, extra) {
-  const v = $('#' + inputId).value.trim(); if (!v) return;
+  const inp = $('#' + inputId), v = inp.value.trim(); if (!v) return; inp.value = '';
   const p = proy(pid), lista = [...(p[campo] || []), { id: uid('x'), texto: v, por: S.email, ts: new Date().toISOString(), ...(extra || {}) }];
   await seguro(() => actualizar('proyectos', pid, { [campo]: lista }), 'Guardado');
 }
@@ -697,7 +776,9 @@ const H = {
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
-  editLista, guardarLista,
+  editLista, guardarLista, guardarRegistro, verFoto,
+  quitarSel: i => { FT.sel.splice(Number(i), 1); render(); },
+  borrarFotoB: id => confirmar('La foto se eliminará para todos.', async () => { try { await borrarFoto(FT.pid, id); toast('Foto eliminada'); } catch (e) { toast('No se pudo eliminar', 'mal'); } }, 'Eliminar'),
   addFalta: pid => agregarEn(pid, 'faltantes', 'fl_new', { resuelto: false }),
   addBit: pid => agregarEn(pid, 'bitacora', 'bt_new'),
   resolverFalta: arg => { const [pid, fid] = arg.split('|'); const p = proy(pid); seguro(() => actualizar('proyectos', pid, { faltantes: p.faltantes.map(f => f.id === fid ? { ...f, resuelto: true, resueltoPor: S.email } : f) })); },
@@ -722,6 +803,7 @@ const H = {
   borrarDemo: () => confirmar('Se borrarán todos los datos de demostración de este navegador.', async () => { localStorage.removeItem('ips-demo'); location.reload(); }, 'Borrar'),
 };
 const CH = {
+  fotosSel,
   despFecha: (a, el) => { if (el.value) { st.fecha = el.value; ir('despacho/' + el.value); } },
   progFecha: (a, el) => { if (el.value) { st.fechaProg = el.value; ir('programacion/' + el.value); } },
   toggleHerr: (a, el) => { st.herr = el.checked; render(); },
