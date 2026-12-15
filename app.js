@@ -376,7 +376,7 @@ function vBandeja() {
 
 /* ================= PROYECTOS ================= */
 function avance(p) { const c = p.checklist || []; return c.length ? Math.round(c.filter(x => x.hecho).length / c.length * 100) : 0; }
-function etapaActual(p) { const e = (p.etapas || []).find(x => x.estado === 'pendiente'); return e ? e.n : 'Completado'; }
+function etapaActual(p) { if (!(p.etapas || []).length) return 'Sin etapas'; const e = p.etapas.find(x => x.estado === 'pendiente'); return e ? e.n : 'Completado'; }
 function atraso(p) {
   if (p.estado !== 'activo') return '';
   const t = hoy();
@@ -412,21 +412,73 @@ function nuevoProy(id) {
   <label for="np_d">Descripción</label><input id="np_d" value="${esc(p.descripcion || '')}" placeholder="Instalación de 16 cámaras sede norte">
   <label for="np_l">Lugar / dirección</label><input id="np_l" value="${esc(p.lugar || '')}">
   <div class="f3"><div><label for="np_i">Fecha de inicio</label><input type="date" id="np_i" value="${esc(p.fechaInicio || '')}"></div><div><label for="np_de">Días estimados (laborables)</label><input type="number" min="1" id="np_de" value="${esc(p.diasEstimados || 1)}"></div><div><label for="np_fp">Fecha pactada con cliente (opcional)</label><input type="date" id="np_fp" value="${esc(p.fechaPactada || '')}"></div></div>
-  ${id ? `<label for="np_e">Estado</label><select id="np_e">${[['activo', 'Activo'], ['finalizado', 'Finalizado'], ['cancelado', 'Cancelado']].map(([k, v]) => `<option value="${k}"${p.estado === k ? ' selected' : ''}>${v}</option>`).join('')}</select>` : '<p class="small muted">El checklist se crea con la plantilla del tipo de proyecto. Puedes editarlo después.</p>'}
+  ${id ? `<label for="np_e">Estado</label><select id="np_e">${[['activo', 'Activo'], ['finalizado', 'Finalizado'], ['cancelado', 'Cancelado']].map(([k, v]) => `<option value="${k}"${p.estado === k ? ' selected' : ''}>${v}</option>`).join('')}</select>` : (() => { const [mc, me] = L.modeloPorTipo(p.tipo); return bloqueLista('checklist', 'npc', mc, modelosDe('checklist')[mc]) + bloqueLista('etapas', 'npe', me, modelosDe('etapas')[me]); })()}
   <div id="np_err"></div>
   <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarProy" data-arg="${id}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarProy" data-arg="${id || ''}">Guardar</button></div>`, true);
   const upd = () => { const s = $('#np_s').value.trim().toUpperCase(), n = $('#np_n').value.trim(); $('#np_cod').textContent = s && n ? s + '-' + n : '—'; };
   $('#np_s').addEventListener('input', upd); $('#np_n').addEventListener('input', upd);
+  if (!id) {
+    enlazarLista('checklist', 'npc'); enlazarLista('etapas', 'npe');
+    $('#np_t').addEventListener('change', () => { const [mc, me] = L.modeloPorTipo($('#np_t').value); [['checklist', 'npc', mc], ['etapas', 'npe', me]].forEach(([k, pref, m]) => { const ta = $('#' + pref + '_l'); if (ta.dataset.editado) return; $('#' + pref + '_m').value = m; ponerLista(ta, modelosDe(k)[m]); }); });
+  }
+}
+/* ---------- Checklist y etapas: manuales, con modelos a la mano ---------- */
+const LISTAS = { checklist: 'Checklist', etapas: 'Etapas' };
+function modelosDe(k) {
+  const base = k === 'checklist' ? L.MODELOS_CHECKLIST : L.MODELOS_ETAPAS, propios = cfg('modelos')[k] || {};
+  const out = { ...base }; Object.keys(propios).sort().forEach(n => { out['★ ' + n] = propios[n]; }); return out;
+}
+const lineas = v => [...new Set(String(v || '').split('\n').map(x => x.replace(/^\s*[-•*]\s+/, '').trim()).filter(Boolean))];
+function ponerLista(ta, items) { ta.value = (items || []).join('\n'); ta.rows = Math.min(14, Math.max(4, (items || []).length + 1)); ta.dataset.editado = ''; }
+function bloqueLista(k, pref, modelo, items) {
+  const ms = modelosDe(k), titulo = k === 'checklist' ? 'Ítems del checklist' : 'Etapas del proyecto';
+  return `<div class="lista-ed"><div class="f2"><div><label for="${pref}_m">${LISTAS[k]}: modelo</label><select id="${pref}_m">${modelo ? '' : '<option value="">Cargar un modelo…</option>'}${Object.keys(ms).map(n => `<option${n === modelo ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+    <div class="lista-g"><label class="chk"><input type="checkbox" id="${pref}_g"> Guardar esta lista como modelo</label><input id="${pref}_gn" placeholder="Nombre del modelo" hidden></div></div>
+    <label for="${pref}_l">${titulo} <small>(uno por línea: borra, cambia o agrega lo que necesites)</small></label>
+    <textarea id="${pref}_l" rows="${Math.min(14, Math.max(4, (items || []).length + 1))}">${esc((items || []).join('\n'))}</textarea></div>`;
+}
+function enlazarLista(k, pref) {
+  const sel = $('#' + pref + '_m'), ta = $('#' + pref + '_l'), g = $('#' + pref + '_g'), gn = $('#' + pref + '_gn');
+  ta.addEventListener('input', () => { ta.dataset.editado = '1'; });
+  sel.addEventListener('change', () => {
+    if (!sel.value) return;
+    if (ta.dataset.editado && ta.value.trim() && !confirm('Se reemplazará lo que escribiste por el modelo "' + sel.value + '". ¿Continuar?')) return;
+    ponerLista(ta, modelosDe(k)[sel.value]); sucio = true; guardarBorrador();
+  });
+  g.addEventListener('change', () => { gn.hidden = !g.checked; if (g.checked) gn.focus(); });
+}
+function modeloPedido(k, pref) { const g = $('#' + pref + '_g'); if (!g || !g.checked) return null; return { k, nombre: $('#' + pref + '_gn').value.trim().replace(/^★\s*/, ''), items: lineas($('#' + pref + '_l').value) }; }
+function opModelos(pedidos) { const m = { ...cfg('modelos') }; pedidos.forEach(x => { m[x.k] = { ...(m[x.k] || {}), [x.nombre]: x.items }; }); return { col: 'config', obj: { ...m, id: 'modelos' } }; }
+const normT = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+function editLista(arg) {
+  const [pid, k] = arg.split('|'), p = proy(pid); if (!p) return;
+  const items = k === 'checklist' ? (p.checklist || []).map(c => c.texto) : (p.etapas || []).map(e => e.n);
+  openModal(`<h2>${LISTAS[k]} · ${esc(p.codigo)}</h2>${bloqueLista(k, 'el', '', items)}
+  <p class="small muted">${k === 'checklist' ? 'Lo que ya estaba marcado conserva su marca si dejas el mismo texto.' : 'Las etapas ya hechas conservan su estado si dejas el mismo nombre.'}</p>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarLista" data-arg="${pid}|${k}">Guardar</button></div>`, true);
+  enlazarLista(k, 'el');
+}
+async function guardarLista(arg) {
+  const [pid, k] = arg.split('|'), p = proy(pid), items = lineas($('#el_l').value), mod = modeloPedido(k, 'el');
+  if (mod && !mod.nombre) return toast('Escribe el nombre del modelo', 'mal');
+  let val;
+  if (k === 'checklist') { const prev = new Map((p.checklist || []).map(c => [normT(c.texto), c])); val = items.map(t => { const c = prev.get(normT(t)); return c ? { ...c, texto: t } : { id: uid('ck'), texto: t, hecho: false }; }); }
+  else { const prev = new Map((p.etapas || []).map(e => [normT(e.n), e])); val = items.map(n => { const e = prev.get(normT(n)); return e ? { ...e, n } : { n, estado: 'pendiente' }; }); }
+  const ops = [{ col: 'proyectos', obj: { ...p, [k]: val } }]; if (mod) ops.push(opModelos([mod]));
+  closeModal(); await seguro(() => lote(ops), LISTAS[k] + ' actualizado' + (mod ? ' y guardado como modelo' : ''));
 }
 async function guardarProy(id) {
   const s = $('#np_s').value.trim().toUpperCase().replace(/\s+/g, ''), n = $('#np_n').value.trim(), codigo = s + '-' + n;
   if (!s || !n) return toast('Escribe la sigla y el número', 'mal');
   if (arr('proyectos').some(p => p.codigo === codigo && p.id !== id)) return toast('Ya existe un proyecto ' + codigo, 'mal');
   const prev = id ? proy(id) : null, tipo = $('#np_t').value;
+  const mods = id ? [] : [modeloPedido('checklist', 'npc'), modeloPedido('etapas', 'npe')].filter(Boolean);
+  if (mods.some(m => !m.nombre)) return toast('Escribe el nombre del modelo que quieres guardar', 'mal');
   const p = { ...(prev || {}), id: id || uid('pr'), sigla: s, numero: n, codigo, tipo, descripcion: $('#np_d').value.trim(), lugar: $('#np_l').value.trim(), fechaInicio: $('#np_i').value, diasEstimados: Number($('#np_de').value) || 1, fechaPactada: $('#np_fp').value, estado: id ? $('#np_e').value : 'activo' };
-  if (!prev) Object.assign(p, { creado: new Date().toISOString(), etapas: L.ETAPAS.map(e => ({ n: e, estado: e === 'Propuesta' ? 'hecho' : 'pendiente' })), checklist: L.plantillaPara(tipo).map(t => ({ id: uid('ck'), texto: t, hecho: false })), faltantes: [], materiales: [], bitacora: [], atrasos: [] });
+  if (!prev) Object.assign(p, { creado: new Date().toISOString(), etapas: lineas($('#npe_l').value).map(e => ({ n: e, estado: e === 'Propuesta' ? 'hecho' : 'pendiente' })), checklist: lineas($('#npc_l').value).map(t => ({ id: uid('ck'), texto: t, hecho: false })), faltantes: [], materiales: [], bitacora: [], atrasos: [] });
   const ops = [{ col: 'proyectos', obj: p }];
   if (!S.data.clientes.get(s)) ops.push({ col: 'clientes', obj: { id: s, sigla: s, nombre: s, zona: '', grupo: '' } });
+  if (mods.length) ops.push(opModelos(mods));
   closeModal(); await seguro(() => lote(ops), 'Proyecto guardado');
   if (!id) ir('proyecto/' + p.id);
 }
@@ -444,7 +496,8 @@ function vProyecto() {
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
   <div class="cols">
-    <section class="card"><h2>Checklist <span class="muted small">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</span></h2>
+    <section class="card"><h2>Checklist <span class="muted small">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</span>${adm ? ` <button class="btn s" data-on="editLista" data-arg="${p.id}|checklist">Editar</button>` : ''}</h2>
+      ${(p.checklist || []).length ? '' : `<p class="vacio">Sin ítems.${adm ? ' Pulsa Editar para escribirlos o cargar un modelo.' : ''}</p>`}
       <div class="barra-av"><i style="width:${av}%"></i></div>
       ${(p.checklist || []).map(c => `<label class="ck${c.hecho ? ' hecho' : ''}"><input type="checkbox" data-change="toggleCk" data-arg="${p.id}|${c.id}"${c.hecho ? ' checked' : ''}><span>${esc(c.texto)}${c.hecho && c.por ? `<small>${esc(persona(c.por))} · ${tiempoRel(c.ts)}</small>` : ''}</span></label>`).join('')}
       <div class="add"><input id="ck_new" placeholder="Agregar ítem al checklist"><button class="btn s" data-on="addCk" data-arg="${p.id}">Agregar</button></div></section>
@@ -455,7 +508,7 @@ function vProyecto() {
       <div class="add"><input id="bt_new" placeholder="Nota del día"><button class="btn s" data-on="addBit" data-arg="${p.id}">Anotar</button></div></section>
   </div>
   <div class="cols">
-    <section class="card"><h2>Etapas</h2>${(p.etapas || []).map((e, i) => `<div class="etapa ${e.estado}">${adm ? `<button class="estado-b" data-on="cicloEtapa" data-arg="${p.id}|${i}" aria-label="Cambiar estado de ${esc(e.n)}">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</button>` : `<span class="estado-b">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</span>`}<span>${esc(e.n)}</span>${e.fecha ? `<small>${fechaCorta(e.fecha)}</small>` : ''}</div>`).join('')}
+    <section class="card"><h2>Etapas${adm ? ` <button class="btn s" data-on="editLista" data-arg="${p.id}|etapas">Editar</button>` : ''}</h2>${(p.etapas || []).length ? '' : `<p class="vacio">Sin etapas.${adm ? ' Pulsa Editar para escribirlas o cargar un modelo.' : ''}</p>`}${(p.etapas || []).map((e, i) => `<div class="etapa ${e.estado}">${adm ? `<button class="estado-b" data-on="cicloEtapa" data-arg="${p.id}|${i}" aria-label="Cambiar estado de ${esc(e.n)}">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</button>` : `<span class="estado-b">${e.estado === 'hecho' ? '✓' : e.estado === 'na' ? '–' : ''}</span>`}<span>${esc(e.n)}</span>${e.fecha ? `<small>${fechaCorta(e.fecha)}</small>` : ''}</div>`).join('')}
       ${adm ? '<p class="small muted">Toca el círculo: pendiente → hecho → no aplica.</p>' : ''}</section>
     <section class="card"><h2>Material ${adm ? `<button class="btn s" data-on="editMat" data-arg="${p.id}">Editar</button>` : ''}</h2>
       ${(p.materiales || []).length ? `<table class="tabla-s"><tr><th>Material</th><th class="n">Cant.</th><th>Estado</th></tr>${p.materiales.map(m => `<tr><td>${esc(m.item)}</td><td class="n">${esc(m.cantidad)} ${esc(m.unidad || '')}</td><td><span class="tag ${m.estado === 'en sitio' ? 'ok' : m.estado === 'comprado' ? 'info' : ''}">${esc(m.estado || 'por comprar')}</span></td></tr>`).join('')}</table>` : '<p class="vacio">Sin material registrado.</p>'}
@@ -644,6 +697,7 @@ const H = {
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
+  editLista, guardarLista,
   addFalta: pid => agregarEn(pid, 'faltantes', 'fl_new', { resuelto: false }),
   addBit: pid => agregarEn(pid, 'bitacora', 'bt_new'),
   resolverFalta: arg => { const [pid, fid] = arg.split('|'); const p = proy(pid); seguro(() => actualizar('proyectos', pid, { faltantes: p.faltantes.map(f => f.id === fid ? { ...f, resuelto: true, resueltoPor: S.email } : f) })); },
