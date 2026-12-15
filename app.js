@@ -589,7 +589,7 @@ async function pasarPendientesADrive(pid) { // fotos guardadas sin señal (o ant
   if (pasando || !driveUrl() || !S.online || S.modo !== 'firebase') return;
   const pend = FT.lista.filter(f => f.img && !f.driveId && (esAdmin() || f.por === S.email)); if (!pend.length) return;
   pasando = true;
-  try { for (const f of pend) { try { const r = await drive('subir', { proyecto: pid, img: f.img, nota: f.nota || '', nombre: nombreFoto(1, 0) }); await actualizarFoto(pid, f.id, { driveId: r.id, carpeta: r.carpeta }, true); } catch (e) { console.warn('drive', e); break; } } }
+  try { for (const f of pend) { try { const r = await drive('subir', { proyecto: pid, img: f.img, ext: f.doc ? f.ext : '', nota: f.nota || '', nombre: f.doc ? f.nombreArchivo.replace(/\.[^.]+$/, '') : nombreFoto(1, 0) }); await actualizarFoto(pid, f.id, { driveId: r.id, carpeta: r.carpeta }, true); } catch (e) { console.warn('drive', e); break; } } }
   finally { pasando = false; }
 }
 const verCache = new Map();
@@ -600,10 +600,10 @@ function registroCampo(p) {
   return `<h3>Registro de campo</h3>
     <label for="bt_new" class="small muted">Información levantada, medidas, novedades del día… y las fotos.</label>
     <textarea id="bt_new" rows="4" data-pid="${p.id}" placeholder="Escribe aquí lo que levantaste en sitio">${esc(draft)}</textarea>
-    ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it"><img src="${f.mini}" alt="Foto por guardar ${i + 1}"><button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
-    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos<input type="file" id="ft_in" accept="image/*" multiple hidden data-change="fotosSel"></label><span class="sp"></span>${esAdmin() ? `<button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button>` : ''}</div>
-    <h3>Fotos <span class="muted small">${FT.lista.length}</span>${esAdmin() && (FT.lista.find(f => f.carpeta) || {}).carpeta ? ` <a class="lnk small" target="_blank" rel="noopener" href="${esc(FT.lista.find(f => f.carpeta).carpeta)}">Abrir carpeta en Drive</a>` : ''}</h3>
-    ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(persona(f.por))}"><img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy"></button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
+    ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it">${f.doc ? `<span class="g-doc">${f.ext ? esc(f.ext.toUpperCase()) : 'DOC'}<small>${esc(f.nombreArchivo || '')}</small></span>` : `<img src="${f.mini}" alt="Foto por guardar ${i + 1}">`}<button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
+    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos o archivos<input type="file" id="ft_in" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" multiple hidden data-change="fotosSel"></label><span class="sp"></span>${esAdmin() ? `<button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button>` : ''}</div>
+    <h3>Fotos y archivos <span class="muted small">${FT.lista.length}</span>${esAdmin() && (FT.lista.find(f => f.carpeta) || {}).carpeta ? ` <a class="lnk small" target="_blank" rel="noopener" href="${esc(FT.lista.find(f => f.carpeta).carpeta)}">Abrir carpeta en Drive</a>` : ''}</h3>
+    ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(f.nombreArchivo || persona(f.por))}">${f.doc ? `<span class="g-doc">${f.ext ? esc(f.ext.toUpperCase()) : 'DOC'}<small>${esc(f.nombreArchivo || '')}</small></span>` : `<img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy">`}</button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
     <h3>Bitácora</h3>${(p.bitacora || []).slice(-10).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}${b.fotos ? ' · ' + b.fotos + ' foto(s)' : ''}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}`;
 }
 async function comprimir(file, max, q) {
@@ -624,7 +624,15 @@ async function prepararFoto(file) {
   return { id: uid('ft'), img: g.url, mini: m.url, w: g.w, h: g.h };
 }
 async function fotosSel(a, el) {
-  const files = [...(el.files || [])].filter(f => /^image\//.test(f.type)); el.value = '';
+  const todos = [...(el.files || [])]; el.value = '';
+  for (const f of todos.filter(f => !/^image\//.test(f.type))) {
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    if (!['pdf', 'doc', 'docx', 'xls', 'xlsx'].includes(ext)) { toast('Formato no permitido: ' + f.name, 'mal'); continue; }
+    if (f.size > 20e6) { toast('El archivo ' + f.name + ' pasa de 20 MB', 'mal'); continue; }
+    const img = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = mal; r.readAsDataURL(f); });
+    FT.sel.push({ id: uid('ft'), doc: true, ext, nombreArchivo: f.name.slice(0, 120), img });
+  }
+  const files = todos.filter(f => /^image\//.test(f.type)); render();
   if (!files.length) return;
   FT.cargando += files.length; render();
   for (const f of files) { try { FT.sel.push(await prepararFoto(f)); } catch (e) { console.warn(e); toast('No se pudo leer una foto', 'mal'); } FT.cargando--; render(); }
@@ -670,10 +678,10 @@ async function guardarTodo(pid) {
 }
 async function subirFotos(pid, fotos, nota) { // devuelve cuántas quedaron pendientes de pasar a Drive
   let pend = 0;
-  const local = f => guardarFoto(pid, { ...f, nota }).catch(e => console.warn(e));
+  const local = f => (f.doc && f.img.length > 990000 ? Promise.reject(new Error('El archivo es muy grande para guardarlo sin conexión a Drive')) : guardarFoto(pid, { ...f, nota })).catch(e => console.warn(e));
   if (driveUrl() && S.online && S.modo === 'firebase') {
     for (const [i, f] of fotos.entries()) {
-      try { const r = await drive('subir', { proyecto: pid, img: f.img, nota, nombre: nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); }
+      try { const r = await drive('subir', { proyecto: pid, img: f.img, ext: f.doc ? f.ext : '', nota, nombre: f.doc ? f.nombreArchivo.replace(/\.[^.]+$/, '') : nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); }
       catch (e) { console.warn('drive', e); pend++; local(f); }
     }
   } else { fotos.forEach(local); pend = S.modo === 'firebase' ? fotos.length : 0; }
@@ -686,11 +694,11 @@ async function guardarRegistro(pid) {
   if (ta) ta.value = ''; try { localStorage.removeItem(BORR_REG(pid)); } catch (e) {}
   FT.sel = [];
   const fallos = [], nota = texto.slice(0, 200);
-  const local = f => guardarFoto(pid, { ...f, nota }).catch(e => { fallos.push(e); console.warn(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para subir fotos a este proyecto.' : 'Una foto no se pudo guardar.', 'mal'); });
+  const local = f => (f.doc && f.img.length > 990000 ? Promise.reject(new Error('El archivo es muy grande para guardarlo sin conexión a Drive')) : guardarFoto(pid, { ...f, nota })).catch(e => { fallos.push(e); console.warn(e); toast(e && e.code === 'permission-denied' ? 'No tienes permiso para subir fotos a este proyecto.' : 'Una foto no se pudo guardar.', 'mal'); });
   if (fotos.length && driveUrl() && S.online && S.modo === 'firebase') {
     toast(`Subiendo ${fotos.length} foto(s) a Drive…`); let ok = 0;
     for (const [i, f] of fotos.entries()) {
-      try { const r = await drive('subir', { proyecto: pid, img: f.img, nota, nombre: nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); ok++; }
+      try { const r = await drive('subir', { proyecto: pid, img: f.img, ext: f.doc ? f.ext : '', nota, nombre: f.doc ? f.nombreArchivo.replace(/\.[^.]+$/, '') : nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); ok++; }
       catch (e) { console.warn('drive', e); await local(f); } // si Drive falla queda guardada y se pasa después
     }
     if (ok < fotos.length) toast(`${fotos.length - ok} foto(s) quedaron pendientes de pasar a Drive; se intentará de nuevo.`, 'mal');
@@ -705,6 +713,12 @@ async function guardarRegistro(pid) {
 }
 function verFoto(id) {
   const f = FT.lista.find(x => x.id === id); if (!f) return;
+  if (f.doc) {
+    openModal(`<h2>${esc(f.nombreArchivo || 'Archivo')}</h2><p class="small muted">${esc(persona(f.por))} · ${tiempoRel(f.ts)}${f.nota ? ' · ' + esc(f.nota) : ''}</p><p class="small muted" id="ft_cargando">${f.img ? '' : 'Trayendo el archivo de Drive…'}</p>
+    <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn p" id="ft_desc" ${f.img ? `href="${f.img}"` : ''} download="${esc(f.nombreArchivo || f.id)}">Descargar</a>${esAdmin() && f.carpeta ? `<a class="btn" href="${esc(f.carpeta)}" target="_blank" rel="noopener">Abrir carpeta en Drive</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+    if (!f.img && f.driveId) drive('ver', { proyecto: FT.pid, archivo: f.driveId }).then(r => { const d = $('#ft_desc'); if (d) d.href = r.img; const c = $('#ft_cargando'); if (c) c.textContent = 'Listo para descargar.'; }).catch(e => { const c = $('#ft_cargando'); if (c) c.textContent = 'No se pudo traer el archivo (' + e.message + ').'; });
+    return;
+  }
   const src = f.img || verCache.get(f.id) || f.mini;
   openModal(`<h2>Foto · ${esc(persona(f.por))}</h2><img class="foto-g" id="ft_grande" src="${src}" alt="Foto del registro de campo">${src === f.mini ? '<p class="small muted" id="ft_cargando">Trayendo la foto de Drive…</p>' : ''}
   <p class="small muted">${tiempoRel(f.ts)}${f.nota ? ' · ' + esc(f.nota) : ''}</p>
