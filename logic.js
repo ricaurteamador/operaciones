@@ -107,7 +107,7 @@ export const MOTIVOS_ATRASO = ['Falta material', 'Cliente no disponible', 'Falta
 
 /* ---------- Conflictos ---------- */
 export function rangoAct(a) {
-  if (a.jornadaCompleta || !a.inicio) { const j = jornada(a.fecha) || ['06:30', '14:30']; return [toMin(a.inicio || j[0]), toMin(a.fin || j[1])]; }
+  if (a.jornadaCompleta || !a.inicio) { const j = jornada(a.fecha) || ['06:30', '14:30']; return a.jornadaCompleta ? [toMin(j[0]), toMin(j[1])] : [toMin(a.inicio || j[0]), toMin(a.fin || j[1])]; }
   return [toMin(a.inicio), toMin(a.fin || fromMin(toMin(a.inicio) + 60))];
 }
 export function conflictos(act, todas) {
