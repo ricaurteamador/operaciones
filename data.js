@@ -2,7 +2,7 @@
 import { CONFIG } from './config.js';
 import { ymd, addDays } from './logic.js';
 
-export const COLS = ['actividades', 'proyectos', 'clientes', 'recursos', 'usuarios', 'bandeja', 'config'];
+export const COLS = ['actividades', 'proyectos', 'clientes', 'recursos', 'usuarios', 'bandeja', 'config', 'maletas', 'eventos', 'presencia'];
 export const S = { modo: null, user: null, email: null, rol: null, listo: false, online: navigator.onLine, data: {} };
 COLS.forEach(c => S.data[c] = new Map());
 
@@ -52,7 +52,12 @@ function suscribir() {
   const colP = FB.collection(fs, 'proyectos');
   escuchar('proyectos', S.rol === 'admin' ? colP : FB.query(colP, FB.where('asignados', 'array-contains', S.email)));
   ['clientes', 'recursos', 'usuarios', 'config'].forEach(c => escuchar(c, FB.collection(fs, c)));
-  if (S.rol === 'admin') escuchar('bandeja', FB.collection(fs, 'bandeja'));
+  escuchar('maletas', FB.query(FB.collection(fs, 'maletas'), FB.where('ts', '>=', addDays(new Date(), -120).toISOString())));
+  if (S.rol === 'admin') {
+    escuchar('bandeja', FB.collection(fs, 'bandeja'));
+    escuchar('eventos', FB.query(FB.collection(fs, 'eventos'), FB.where('ts', '>=', addDays(new Date(), -14).toISOString())));
+    escuchar('presencia', FB.collection(fs, 'presencia'));
+  }
 }
 export async function entrar() {
   if (S.modo !== 'firebase') return;
