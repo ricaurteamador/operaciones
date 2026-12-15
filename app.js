@@ -498,7 +498,7 @@ function contenidoDia(f) {
     return { hora: a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin), equipo: (a.recursos || []).filter(r => ['equipo', 'vehiculo'].includes(recTipo(r))).map(recNombre).join(' + '), personas: (a.personas || []).map(persona), tipo: L.TIPOS_ACT[a.tipo], titulo: a.titulo, codigo: p ? p.codigo : '', tipoProyecto: p ? p.tipo : '', cliente: a.clienteSigla ? cliNombre(a.clienteSigla) : '', zona: cli.zona ? L.ZONA_CORTA[cli.zona] : '', lugar: a.lugar || (p && p.lugar) || '', herramientas: (a.recursos || []).filter(r => recTipo(r) === 'herramienta').map(recNombre), material: p ? (p.materiales || []).map(m => ({ item: m.item, cantidad: (m.cantidad + ' ' + (m.unidad || '')).trim(), estado: m.estado || 'por comprar' })) : [], instrucciones: a.instrucciones || '', fueraHorario: !!a.fueraHorario };
   });
 }
-function linkPublico() { const t = cfg('general').publicToken; return t ? new URL('programacion.html?t=' + t, location.href).href : ''; }
+function linkPublico() { const t = cfg('general').publicToken; return t ? new URL('e?' + t, location.href).href : ''; }
 function vProgramacion() {
   const f = st.fechaProg, items = contenidoDia(f), pub = (cfg('publicacion').dias || {})[f], adm = esAdmin();
   const cambios = pub && JSON.stringify(pub.items) !== JSON.stringify(items);
@@ -531,7 +531,7 @@ async function publicarDia(f) {
     await publicar(g.publicToken, { empresa: CONFIG.nombreApp, dias: Object.fromEntries(Object.entries(dias).map(([k, v]) => [k, { titulo: fechaLarga(k), items: v.items, publicado: v.publicado }])) });
   }, 'Programación publicada');
 }
-const tokenNuevo = () => [...crypto.getRandomValues(new Uint8Array(18))].map(b => b.toString(36).padStart(2, '0')).join('').slice(0, 28);
+const tokenNuevo = () => [...crypto.getRandomValues(new Uint8Array(18))].map(b => b.toString(36).padStart(2, '0')).join('').slice(0, 12);
 
 /* ================= AJUSTES ================= */
 function vAjustes() {
