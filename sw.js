@@ -1,6 +1,6 @@
 // Funcionamiento sin conexión: guarda la app en el celular y sirve la última versión si no hay señal.
-const V = 'ips-v2';
-const APP = ['./', 'index.html', 'programacion.html', 'styles.css', 'config.js', 'app.js', 'data.js', 'logic.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const V = 'ips-v3';
+const APP = ['./', 'index.html', 'programacion.html', 'e.html', 'styles.css', 'config.js', 'app.js', 'data.js', 'logic.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(APP)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
