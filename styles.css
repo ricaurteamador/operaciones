@@ -137,7 +137,7 @@ table.semana{width:100%;min-width:820px;border-collapse:collapse;table-layout:fi
 .dia .num{font-family:var(--mono);font-weight:600;font-size:13px}
 .dia.hoy .num{color:#fff;background:var(--pri);border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center}
 .fest{font-size:10.5px;color:var(--mal);line-height:1.2}
-.eqs{display:flex;gap:3px}.eqd{font-family:var(--mono);font-size:10px;padding:1px 4px;border-radius:2px;border:1px solid var(--line2);color:var(--muted)}
+.eqs{display:flex;flex-wrap:wrap;gap:3px}.eqd{font-family:var(--mono);font-size:10px;padding:1px 4px;border-radius:2px;border:1px solid var(--line2);color:var(--muted)}
 .eqd.ocu{background:var(--pri);border-color:var(--pri);color:#fff}
 .mini{font-size:11px;color:var(--muted)}.mini.prov{color:var(--warn)}
 @media (max-width:560px){.dia{min-height:70px;padding:3px}.fest,.mini{display:none}}
