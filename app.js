@@ -33,7 +33,7 @@ async function seguro(fn, okMsg) { try { await fn(); if (okMsg) toast(okMsg); } 
 const st = { vista: 'hoy', fecha: hoy(), modoDesp: 'dia', mes: mesStr(new Date()), proyecto: null, filtro: 'activos', tipoF: '', q: '', herr: true };
 function leerHash() {
   const [v, a] = (location.hash.replace('#', '') || '').split('/');
-  const permitidas = esAdmin() ? ['hoy', 'despacho', 'calendario', 'proyectos', 'proyecto', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'programacion'];
+  const permitidas = esAdmin() ? ['hoy', 'despacho', 'calendario', 'proyectos', 'proyecto', 'reporte', 'empresas', 'maletas', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'maletas', 'programacion'];
   st.vista = permitidas.includes(v) ? v : (esAdmin() ? 'hoy' : 'proyectos');
   if (st.vista === 'despacho' && a) st.fecha = a;
   if (st.vista === 'calendario' && a) st.mes = a;
@@ -50,9 +50,10 @@ window.addEventListener('beforeunload', e => { if (modalSucio()) { e.preventDefa
 
 /* ================= Arranque ================= */
 let fase = 'cargando';
-iniciar(col => { if (fase === 'app') { programarRender(); if (['actividades', 'proyectos', 'lote'].includes(col)) programarSync(); } }, ev => {
+iniciar(col => { if (fase === 'app') { programarRender(); if (['actividades', 'proyectos', 'lote'].includes(col)) programarSync(); if (col === 'eventos') avisarNuevos(); } }, ev => {
   fase = ev === 'entrada' ? 'app' : ev === 'no-autorizado' ? 'noaut' : 'login';
   leerHash(); render();
+  if (fase === 'app') registrarEntrada();
 }).catch(e => { console.error(e); fase = 'error'; render(); });
 let rT = null; function programarRender() { clearTimeout(rT); rT = setTimeout(render, 60); }
 /* Acceso por asignación: cada proyecto guarda en "asignados" los correos de las personas programadas en él.
@@ -76,14 +77,15 @@ function render() {
   if (fase === 'login') return vLogin();
   if (fase === 'noaut') return vNoAut();
   const tabs = esAdmin()
-    ? [['hoy', 'Hoy', 'sun'], ['despacho', 'Despacho', 'grid'], ['calendario', 'Calendario', 'cal'], ['proyectos', 'Proyectos', 'box'], ['bandeja', 'Bandeja', 'inbox'], ['programacion', 'Programación', 'send'], ['ajustes', 'Ajustes', 'gear']]
-    : [['proyectos', 'Proyectos', 'box'], ['programacion', 'Programación', 'send']];
+    ? [['hoy', 'Hoy', 'sun'], ['despacho', 'En ejecución', 'grid'], ['calendario', 'Calendario', 'cal'], ['proyectos', 'Proyectos', 'box'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Empresas', 'pin'], ['maletas', 'Maletas', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['programacion', 'Programación', 'send'], ['ajustes', 'Ajustes', 'gear']]
+    : [['proyectos', 'Mis proyectos', 'box'], ['maletas', 'Maletas', 'case'], ['programacion', 'Programación', 'send']];
   const pend = arr('bandeja').filter(b => b.estado === 'pendiente').length;
   $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
-  $('#usuario').innerHTML = `<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
+  const nNov = esAdmin() ? novedadesSinVer().length : 0;
+  $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
   $('#demo').hidden = S.modo !== 'demo';
   $('#fab').hidden = !esAdmin();
-  const V = { hoy: vHoy, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
+  const V = { hoy: vHoy, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: vEmpresas, maletas: vMaletas, bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
   const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
@@ -91,6 +93,7 @@ function render() {
   $('#app').innerHTML = V();
   for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && !el.value && $('#app').contains(el)) el.value = v; }
   if (foco) { const f = document.getElementById(foco); if (f) f.focus({ preventScroll: true }); }
+  latido();
   window.scrollTo(0, y); const tw2 = document.querySelector('.track-wrap'); if (tw2 && sx != null) tw2.scrollLeft = sx;
 }
 
@@ -98,7 +101,7 @@ function vLogin() {
   $('#nav').innerHTML = ''; $('#usuario').innerHTML = ''; $('#fab').hidden = true; $('#demo').hidden = true;
   $('#app').innerHTML = `<div class="login card">
     <div class="eyebrow">${esc(CONFIG.nombreApp)}</div><h1>Operaciones</h1>
-    <p class="muted">Agenda, despacho de equipos y seguimiento de proyectos.</p>
+    <p class="muted">Agenda, trabajos en ejecución y seguimiento de proyectos.</p>
     ${configurado()
       ? `<button class="btn p grande" data-on="entrarGoogle">${icon('google')} Entrar con Google</button><p class="small muted">Usa el Gmail que el administrador registró. Solo se pide la primera vez en cada celular.</p>`
       : `<div class="aviso warn">Modo demostración: Firebase aún no está configurado. Los datos quedan solo en este navegador.</div><label>Tu correo</label><input id="demoMail" type="email" value="${esc(CONFIG.administradorInicial)}"><button class="btn p grande" data-on="entrarDemoBtn">Entrar en modo demostración</button>`}
@@ -154,10 +157,11 @@ function vHoy() {
   ${al.length ? `<section class="alertas">${al.map(([n, t, h, b]) => `<div class="aviso ${n}"><span>${t}</span><a class="btn s" href="#${h}">${b}</a></div>`).join('')}</section>` : `<div class="aviso ok">Todo al día. Sin alertas.</div>`}
   <div class="cols">
     <section class="card"><h2>Tu día</h2>${mias.length ? `<div class="linea">${mias.map(itemLinea).join('')}</div>` : '<p class="vacio">No tienes actividades asignadas hoy.</p>'}
-      <div class="pie"><a class="lnk" href="#despacho/${t}">Ver despacho completo →</a></div></section>
+      <div class="pie"><a class="lnk" href="#despacho/${t}">Ver trabajos en ejecución →</a></div></section>
     <section class="card"><h2>Equipos y carro hoy</h2>${equipos.map(r => { const a = actsDia(t).filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}" data-on="editAct" data-arg="${x.id}">${x.inicio && !x.jornadaCompleta ? fmt12(x.inicio) + ' · ' : ''}${esc(x.titulo)}</span>`).join('') : '<span class="muted small">Libre</span>'}</div>`; }).join('') || '<p class="vacio">Sin equipos registrados.</p>'}
       <div class="pie"><a class="lnk" href="#programacion/${sig}">Programación de ${fechaCorta(sig)} →</a></div></section>
-  </div>`;
+  </div>
+  ${(() => { const ev = novedades().slice(0, 6), pr = arr('presencia').filter(x => Date.now() - Date.parse(x.ts) < 6 * 60000); return `<section class="card"><h2>Novedades del equipo ${pr.length ? `<span class="tag ok">${pr.length} en la app ahora</span>` : ''}</h2>${ev.length ? ev.map(e => `<div class="nov${/falt|nov/.test(e.tipo) ? ' alerta' : ''}"${e.proyectoId ? ` data-on="irProyNov" data-arg="${e.proyectoId}"` : ''}><span class="nov-i">${ICO_EV[e.tipo] || '•'}</span><div><b>${esc(e.nombre || persona(e.por))}</b> ${esc(e.texto)}<small>${e.codigo ? esc(e.codigo) + ' · ' : ''}${tiempoRel(e.ts)}</small></div></div>`).join('') : '<p class="vacio">Todavía no hay actividad del equipo.</p>'}<div class="pie"><button class="lnk" data-on="verNovedades">Ver todo →</button></div></section>`; })()}`;
 }
 function itemLinea(a) {
   const p = a.proyectoId && proy(a.proyectoId);
@@ -225,7 +229,7 @@ function vCalendario() {
   }
   return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">${MESES[m - 1]} ${y}</h1></div>
   <div class="cal"><div class="cab">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">${cells}</div></div>
-  <p class="muted small">E1, E2… en azul = equipo ocupado ese día (el número es el del equipo). Toca un día para abrir su despacho.</p>`;
+  <p class="muted small">E1, E2… en azul = equipo ocupado ese día (el número es el del equipo). Toca un día para ver lo que está en ejecución.</p>`;
 }
 
 /* ================= FORMULARIO DE ACTIVIDAD ================= */
@@ -362,7 +366,7 @@ function libre(f) {
     ${zonas.length ? `<p class="small">Ese día ya tienes compromisos en: <b>${zonas.map(z => L.ZONA_CORTA[z] || z).join(', ')}</b></p>` : ''}
     ${eqs.map(r => { const a = acts.filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}">${x.jornadaCompleta ? 'Jornada' : fmt12(x.inicio)} · ${esc(x.titulo)}</span>`).join('') : '<span class="ok-t">Libre</span>'}</div>`; }).join('')}
   </div>
-  <div class="fila-btn"><button class="btn" data-on="cerrar">Cerrar</button><span class="sp"></span><button class="btn" data-on="irDia" data-arg="${f}">Ver despacho</button><button class="btn p" data-on="nuevaActFecha" data-arg="${f}">Apartar provisional</button></div>`);
+  <div class="fila-btn"><button class="btn" data-on="cerrar">Cerrar</button><span class="sp"></span><button class="btn" data-on="irDia" data-arg="${f}">Ver en ejecución</button><button class="btn p" data-on="nuevaActFecha" data-arg="${f}">Apartar provisional</button></div>`);
   $('#lb_f').addEventListener('change', e => libre(e.target.value || hoy()));
 }
 
@@ -576,6 +580,7 @@ async function guardarRegistro(pid) {
   } else fotos.forEach(local);
   if (texto || fotos.length) {
     const entrada = { id: uid('x'), texto: texto || ('Se agregaron ' + fotos.length + ' foto(s)'), por: S.email, ts: new Date().toISOString(), fotos: fotos.length || null };
+    evento('registro', `guardó un registro de campo${fotos.length ? ' con ' + fotos.length + ' foto(s)' : ''}${texto ? ': ' + texto.slice(0, 120) : ''}`, p);
     await seguro(() => actualizar('proyectos', pid, { bitacora: [...(p.bitacora || []), entrada] }));
   }
   if (!fallos.length) toast(S.online ? 'Registro guardado' + (fotos.length ? ` con ${fotos.length} foto(s)` : '') : 'Guardado. Se enviará cuando haya señal.');
@@ -629,11 +634,14 @@ function vProyecto() {
 async function toggleCk(arg, el) {
   const [pid, cid] = arg.split('|'), p = proy(pid);
   const checklist = (p.checklist || []).map(c => c.id === cid ? { ...c, hecho: el.checked, por: el.checked ? S.email : null, ts: el.checked ? new Date().toISOString() : null } : c);
+  const it = (p.checklist || []).find(c => c.id === cid) || {}, hechos = checklist.filter(c => c.hecho).length;
+  evento(el.checked ? 'checklist' : 'checklist-x', `${el.checked ? 'completó' : 'desmarcó'} «${it.texto || ''}» (${hechos}/${checklist.length})`, p);
   await seguro(() => actualizar('proyectos', pid, { checklist }));
 }
 async function agregarEn(pid, campo, inputId, extra) {
   const inp = $('#' + inputId), v = inp.value.trim(); if (!v) return; inp.value = '';
   const p = proy(pid), lista = [...(p[campo] || []), { id: uid('x'), texto: v, por: S.email, ts: new Date().toISOString(), ...(extra || {}) }];
+  evento(campo === 'faltantes' ? 'faltante' : campo === 'checklist' ? 'checklist-nuevo' : 'nota', (campo === 'faltantes' ? 'reportó que falta: ' : campo === 'checklist' ? 'agregó al checklist: ' : 'anotó: ') + v, p);
   await seguro(() => actualizar('proyectos', pid, { [campo]: lista }), 'Guardado');
 }
 function programarObra(pid) {
@@ -759,13 +767,19 @@ function editCliente(id) {
   openModal(`<h2>${id ? 'Editar cliente' : 'Nuevo cliente'}</h2><div class="f2"><div><label for="cl_s">Sigla</label><input id="cl_s" value="${esc(c.sigla || '')}" ${id ? 'disabled' : ''} style="text-transform:uppercase"></div><div><label for="cl_n">Nombre de la empresa</label><input id="cl_n" value="${esc(c.nombre && c.nombre !== c.sigla ? c.nombre : '')}"></div></div>
   <label for="cl_z">Zona</label><select id="cl_z"><option value="">— Sin zona —</option>${Object.entries(L.ZONAS).map(([k, v]) => `<option value="${k}"${c.zona === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
   <label class="chk"><input type="checkbox" id="cl_g"${c.grupo === 'GHT' ? ' checked' : ''}> Pertenece al grupo GHT</label>
+  <div class="f2"><div><label for="cl_d">Dirección</label><input id="cl_d" value="${esc(c.direccion || '')}" placeholder="Km 3 vía Chía–Cajicá, Bodega 4"></div><div><label for="cl_c">Ciudad / municipio</label><input id="cl_c" value="${esc(c.ciudad || '')}" placeholder="Chía"></div></div>
+  <label for="cl_u">Ubicación en Google Maps <small>(pega el link de Maps o las coordenadas)</small></label><input id="cl_u" value="${esc(c.ubicacion || '')}" placeholder="https://maps.app.goo.gl/…">
+  <div class="f2"><div><label for="cl_k">Contacto</label><input id="cl_k" value="${esc(c.contacto || '')}" placeholder="Nombre y cargo"></div><div><label for="cl_t">Teléfono</label><input id="cl_t" type="tel" value="${esc(c.telefono || '')}"></div></div>
+  <label for="cl_o">Notas de acceso</label><textarea id="cl_o" rows="2" placeholder="Portería, parqueadero, horario de ingreso, EPP requerido…">${esc(c.notas || '')}</textarea>
   <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarCliente" data-arg="${esc(id)}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarCliente" data-arg="${esc(id || '')}">Guardar</button></div>`);
 }
 function editRecurso(id) {
   const r = id ? S.data.recursos.get(id) : { tipo: 'herramienta', activo: true };
   openModal(`<h2>${id ? 'Editar recurso' : 'Nuevo recurso'}</h2><label for="rc_n">Nombre</label><input id="rc_n" value="${esc(r.nombre || '')}"><label for="rc_t">Tipo</label><select id="rc_t">${Object.entries(L.TIPO_RECURSO).map(([k, v]) => `<option value="${k}"${r.tipo === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
   <label class="chk"><input type="checkbox" id="rc_a"${r.activo !== false ? ' checked' : ''}> Activo</label>
+  <div id="rc_cont"${r.tipo === 'herramienta' ? '' : ' hidden'}><label for="rc_h">Contenido (si es una maleta) <small>— una herramienta por línea; la cantidad al inicio: "2 Alicates"</small></label><textarea id="rc_h" rows="8" placeholder="1 Taladro percutor&#10;2 Destornilladores de pala&#10;1 Ponchadora RJ45&#10;1 Probador de red">${esc(contTxt(r.contenido))}</textarea></div>
   <div class="fila-btn">${id && id !== 'yo' ? `<button class="btn d" data-on="borrarRecurso" data-arg="${esc(id)}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarRecurso" data-arg="${esc(id || '')}">Guardar</button></div>`);
+  $('#rc_t').addEventListener('change', () => { $('#rc_cont').hidden = $('#rc_t').value !== 'herramienta'; });
 }
 function confirmar(texto, accion, etiqueta) {
   openModal(`<h2>¿Seguro?</h2><p>${texto}</p><div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn d-fill" id="cf_ok">${etiqueta || 'Eliminar'}</button></div>`);
@@ -773,6 +787,171 @@ function confirmar(texto, accion, etiqueta) {
 }
 
 /* ================= Acciones (delegación de eventos) ================= */
+/* ================= Alertas del equipo ================= */
+// Cada acción de líderes y técnicos deja un evento; el administrador los ve en la campana y recibe un aviso en el dispositivo.
+function evento(tipo, texto, p) {
+  if (!S.email) return;
+  guardar('eventos', { id: uid('ev'), tipo, texto, proyectoId: p ? p.id : '', codigo: p ? p.codigo : '', por: S.email, nombre: persona(S.email), ts: new Date().toISOString() }).catch(e => console.warn('evento', e));
+}
+function registrarEntrada() {
+  if (esAdmin()) return; const k = 'ips-entrada-' + hoy();
+  try { if (localStorage.getItem(k)) return; localStorage.setItem(k, '1'); } catch (e) {}
+  evento('entrada', 'entró a la app');
+}
+let ultLatido = 0, ultLugar = '';
+function latido() { // "quién está en la app ahora"
+  if (!S.email || esAdmin() || S.modo !== 'firebase' || document.hidden) return;
+  const p = st.vista === 'proyecto' ? proy(st.proyecto) : null, lugar = st.vista + (p ? '/' + p.id : '');
+  if (lugar === ultLugar && Date.now() - ultLatido < 120000) return;
+  ultLugar = lugar; ultLatido = Date.now();
+  guardar('presencia', { id: S.email, nombre: persona(S.email), vista: st.vista, proyectoId: p ? p.id : '', codigo: p ? p.codigo : '', ts: new Date().toISOString() }).catch(() => {});
+}
+setInterval(() => { if (fase === 'app') { ultLatido = 0; latido(); } }, 150000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && fase === 'app') { ultLatido = 0; latido(); } });
+const VISTO = 'ips-novedades-visto';
+const visto = () => { try { return localStorage.getItem(VISTO) || ''; } catch (e) { return ''; } };
+const novedades = () => arr('eventos').filter(e => e.por !== S.email).sort((a, b) => b.ts.localeCompare(a.ts));
+const novedadesSinVer = () => novedades().filter(e => e.ts > visto());
+const ICO_EV = { checklist: '✓', 'checklist-x': '↺', 'checklist-nuevo': '+', faltante: '!', registro: '📷', nota: '✎', maleta: '🧰', 'maleta-nov': '⚠', entrada: '●' };
+let avisados = null;
+function avisarNuevos() {
+  if (!esAdmin()) return;
+  const evs = novedades();
+  if (avisados === null) { avisados = new Set(evs.map(e => e.id)); return; } // al abrir no se repite lo viejo
+  const nuevos = evs.filter(e => !avisados.has(e.id)); nuevos.forEach(e => avisados.add(e.id));
+  if (!nuevos.length) return;
+  nuevos.slice(0, 3).forEach(e => notificar(`${e.nombre || persona(e.por)}${e.codigo ? ' · ' + e.codigo : ''}`, e.texto, e.proyectoId));
+  if (nuevos.length > 3) notificar('IPSUPPORT', `${nuevos.length - 3} novedades más del equipo`);
+  toast(`${nuevos[0].nombre || persona(nuevos[0].por)} ${nuevos[0].texto}`.slice(0, 140));
+}
+async function notificar(titulo, cuerpo, pid) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const op = { body: cuerpo, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'ips-' + Date.now(), data: { url: location.pathname + (pid ? '#proyecto/' + pid : '#hoy') } };
+  try { const r = await navigator.serviceWorker?.getRegistration(); if (r) return r.showNotification(titulo, op); } catch (e) {}
+  try { const n = new Notification(titulo, op); n.onclick = () => { window.focus(); if (pid) location.hash = 'proyecto/' + pid; }; } catch (e) {}
+}
+function verNovedades() {
+  const evs = novedades().slice(0, 80), v = visto(), ahora = Date.now();
+  const pres = arr('presencia').filter(x => ahora - Date.parse(x.ts) < 6 * 60000).sort((a, b) => b.ts.localeCompare(a.ts));
+  const permiso = 'Notification' in window ? Notification.permission : 'no';
+  openModal(`<h2>Novedades del equipo</h2>
+  <h3>En la app ahora</h3>${pres.length ? pres.map(x => `<div class="pres"><i></i><b>${esc(x.nombre || persona(x.id))}</b> <span class="muted small">${x.codigo ? 'en ' + esc(x.codigo) : esc(({ proyectos: 'viendo sus proyectos', maletas: 'en maletas', programacion: 'viendo la programación' })[x.vista] || '')} · ${tiempoRel(x.ts)}</span></div>`).join('') : '<p class="vacio">Nadie del equipo en este momento.</p>'}
+  <h3>Actividad (últimos 14 días)</h3>
+  <div class="novs">${evs.map(e => `<div class="nov${e.ts > v ? ' nueva' : ''}${/falt|nov/.test(e.tipo) ? ' alerta' : ''}"${e.proyectoId ? ` data-on="irProyNov" data-arg="${e.proyectoId}"` : ''}><span class="nov-i">${ICO_EV[e.tipo] || '•'}</span><div><b>${esc(e.nombre || persona(e.por))}</b> ${esc(e.texto)}<small>${e.codigo ? esc(e.codigo) + ' · ' : ''}${tiempoRel(e.ts)}</small></div></div>`).join('') || '<p class="vacio">Sin actividad todavía.</p>'}</div>
+  <div class="fila-btn">${permiso === 'default' ? '<button class="btn" data-on="permisoAvisos">Activar avisos en este dispositivo</button>' : permiso === 'granted' ? '<span class="tag ok">Avisos activados en este dispositivo</span>' : permiso === 'denied' ? '<span class="tag warn">Avisos bloqueados en el navegador</span>' : ''}<span class="sp"></span><button class="btn p" data-on="cerrar">Cerrar</button></div>`, true);
+  try { localStorage.setItem(VISTO, new Date().toISOString()); } catch (e) {}
+  const u = $('#usuario .campana b'); if (u) u.remove();
+}
+
+/* ================= Reporte ================= */
+const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+function etapasPct(p) { const e = p.etapas || []; return pct(e.filter(x => x.estado !== 'pendiente').length, e.length); }
+function avanceGeneral(p) { const c = (p.checklist || []).length, e = (p.etapas || []).length; return c && e ? Math.round((avance(p) + etapasPct(p)) / 2) : c ? avance(p) : etapasPct(p); }
+function asignadosProy(p) { return (p.asignados || []).map(persona); }
+function barra(v, cls) { return `<span class="bar-mini${cls ? ' ' + cls : ''}"><i style="width:${v}%"></i></span>`; }
+function vReporte() {
+  const ps = arr('proyectos').filter(p => p.estado === 'activo').sort((a, b) => (atraso(b) ? 1 : 0) - (atraso(a) ? 1 : 0) || avanceGeneral(a) - avanceGeneral(b));
+  const prog = new Set(arr('actividades').filter(a => a.proyectoId && a.estado !== 'cancelada').map(a => a.proyectoId));
+  const at = ps.filter(p => atraso(p)), sinProg = ps.filter(p => !prog.has(p.id)), prom = ps.length ? Math.round(ps.reduce((t, p) => t + avanceGeneral(p), 0) / ps.length) : 0;
+  const cerrados = arr('proyectos').filter(p => p.estado === 'finalizado').length;
+  const gente = arr('usuarios').filter(u => u.activo !== false && u.rol !== 'admin').map(u => {
+    const mis = ps.filter(p => (p.asignados || []).includes(u.id));
+    const ck = arr('proyectos').reduce((t, p) => t + (p.checklist || []).filter(c => c.hecho && c.por === u.id).length, 0);
+    const regs = arr('proyectos').reduce((t, p) => t + (p.bitacora || []).filter(b => b.por === u.id).length, 0);
+    const ult = arr('eventos').filter(e => e.por === u.id).sort((a, b) => b.ts.localeCompare(a.ts))[0];
+    return { u, mis, ck, regs, ult };
+  }).sort((a, b) => b.mis.length - a.mis.length || (a.u.nombre || '').localeCompare(b.u.nombre || ''));
+  const estado = p => atraso(p) ? '<span class="tag mal">Atrasado</span>' : !prog.has(p.id) ? '<span class="tag warn">Sin programar</span>' : avanceGeneral(p) >= 100 ? '<span class="tag ok">Completo</span>' : '<span class="tag info">En curso</span>';
+  return `<div class="barra"><h1 class="tit-v">Reporte de avance</h1><span class="sp"></span><span class="small muted">${fechaLarga(hoy())}</span><button class="btn s" onclick="window.print()">Imprimir / PDF</button></div>
+  <div class="kpis"><div><b>${ps.length}</b><span>Proyectos activos</span></div><div><b>${prom}%</b><span>Avance promedio</span></div><div><b class="${at.length ? 'txt-mal' : ''}">${at.length}</b><span>Atrasados</span></div><div><b class="${sinProg.length ? 'txt-warn' : ''}">${sinProg.length}</b><span>Sin programar</span></div><div><b>${cerrados}</b><span>Finalizados</span></div></div>
+  <section class="card"><h2>Proyectos</h2>${ps.length ? `<div class="tabla-scroll"><table class="tabla-s rep"><tr><th>Proyecto</th><th>Avance general</th><th class="n">Checklist</th><th class="n">Etapas</th><th>Etapa actual</th><th class="n">Días</th><th>Personal</th><th>Estado</th></tr>
+    ${ps.map(p => { const g = avanceGeneral(p), d = p.fechaInicio && p.fechaInicio <= hoy() ? L.diasLaborablesEntre(p.fechaInicio, hoy()) : 0; return `<tr data-on="irProyNov" data-arg="${p.id}" class="fila-link"><td><span class="codigo">${esc(p.codigo)}</span><div class="small muted">${esc(cliNombre(p.sigla))} · ${esc(p.tipo)}</div></td>
+      <td>${barra(g, atraso(p) ? 'mal' : g >= 100 ? 'ok' : '')} <b>${g}%</b></td><td class="n">${avance(p)}%<div class="small muted">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</div></td><td class="n">${etapasPct(p)}%</td>
+      <td class="small">${esc(etapaActual(p))}</td><td class="n">${d}${p.diasEstimados ? ' / ' + p.diasEstimados : ''}</td><td class="small">${asignadosProy(p).map(esc).join(', ') || '<span class="muted">—</span>'}</td><td>${estado(p)}${atraso(p) ? `<div class="small muted">${esc(atraso(p))}</div>` : ''}</td></tr>`; }).join('')}</table></div>` : '<p class="vacio">No hay proyectos activos.</p>'}</section>
+  <section class="card"><h2>Personal</h2>${gente.length ? `<div class="tabla-scroll"><table class="tabla-s"><tr><th>Persona</th><th class="n">Proyectos activos</th><th class="n">Ítems completados</th><th class="n">Registros de campo</th><th>Última actividad</th></tr>
+    ${gente.map(x => `<tr><td><b>${esc(x.u.nombre || x.u.id)}</b><div class="small muted">${esc(L.ROLES[x.u.rol] || '')}</div></td><td class="n">${x.mis.length}<div class="small muted">${x.mis.map(p => esc(p.codigo)).join(', ')}</div></td><td class="n">${x.ck}</td><td class="n">${x.regs}</td><td class="small">${x.ult ? esc(x.ult.texto.slice(0, 60)) + ' · ' + tiempoRel(x.ult.ts) : '<span class="muted">—</span>'}</td></tr>`).join('')}</table></div>` : '<p class="vacio">Sin personal registrado.</p>'}</section>
+  <p class="small muted">Avance general = promedio entre el checklist y las etapas. Atrasado = pasó la fecha pactada o los días estimados sin terminar la ejecución.</p>`;
+}
+
+/* ================= Empresas ================= */
+function vEmpresas() {
+  const q = (st.qe || '').toLowerCase(), z = st.ze || '';
+  const acts = arr('actividades').filter(a => a.estado !== 'cancelada' && a.clienteSigla);
+  let cs = arr('clientes').map(c => {
+    const vis = acts.filter(a => a.clienteSigla === c.sigla && a.fecha <= hoy()).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    const prox = acts.filter(a => a.clienteSigla === c.sigla && a.fecha > hoy()).sort((a, b) => a.fecha.localeCompare(b.fecha))[0];
+    const proyectos = arr('proyectos').filter(p => p.sigla === c.sigla);
+    return { c, vis, prox, proyectos };
+  });
+  if (z) cs = cs.filter(x => (x.c.zona || '') === (z === 'sin' ? '' : z));
+  if (q) cs = cs.filter(x => [x.c.sigla, x.c.nombre, x.c.direccion, x.c.ciudad, x.c.contacto].join(' ').toLowerCase().includes(q));
+  cs.sort((a, b) => (b.vis[0] ? b.vis[0].fecha : '').localeCompare(a.vis[0] ? a.vis[0].fecha : '') || a.c.sigla.localeCompare(b.c.sigla));
+  const sinDir = arr('clientes').filter(c => !c.direccion && !c.ubicacion).length;
+  const maps = c => c.ubicacion && /^https?:\/\//.test(c.ubicacion) ? c.ubicacion : 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([c.direccion, c.ciudad].filter(Boolean).join(', ') || c.ubicacion || c.nombre);
+  const ruta = c => 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(c.ubicacion && !/^https?:/.test(c.ubicacion) ? c.ubicacion : [c.direccion, c.ciudad].filter(Boolean).join(', ') || c.nombre);
+  return `<div class="barra"><h1 class="tit-v">Empresas</h1><span class="sp"></span><button class="btn p" data-on="editCliente">${icon('plus')} Nueva empresa</button></div>
+  <div class="barra filtros"><select data-change="zonaE" aria-label="Zona"><option value="">Todas las zonas</option>${Object.entries(L.ZONA_CORTA).map(([k, v]) => `<option value="${k}"${z === k ? ' selected' : ''}>${v}</option>`).join('')}<option value="sin"${z === 'sin' ? ' selected' : ''}>Sin zona</option></select>
+  <input type="search" placeholder="Buscar empresa, dirección, contacto…" value="${esc(st.qe || '')}" data-input="buscarE" aria-label="Buscar empresa"></div>
+  ${sinDir ? `<p class="small muted">${sinDir} empresa(s) aún sin dirección. Tócalas para completarla.</p>` : ''}
+  <div class="grid-p">${cs.map(({ c, vis, prox, proyectos }) => `<div class="card emp">
+    <div class="p-top"><span class="codigo">${esc(c.sigla)}</span>${c.zona ? `<span class="tag">${L.ZONA_CORTA[c.zona]}</span>` : '<span class="tag warn">Sin zona</span>'}${c.grupo === 'GHT' ? '<span class="tag ght">GHT</span>' : ''}<span class="sp"></span><button class="btn s" data-on="editCliente" data-arg="${esc(c.sigla)}">Editar</button></div>
+    <div class="p-desc">${esc(c.nombre && c.nombre !== c.sigla ? c.nombre : c.sigla)}</div>
+    <div class="meta">${c.direccion ? esc(c.direccion) + (c.ciudad ? ', ' + esc(c.ciudad) : '') : '<span class="muted">Sin dirección</span>'}</div>
+    ${c.contacto || c.telefono ? `<div class="small">${c.contacto ? esc(c.contacto) : ''}${c.telefono ? ` · <a class="lnk" href="tel:${esc(c.telefono.replace(/[^\d+]/g, ''))}">${esc(c.telefono)}</a>` : ''}</div>` : ''}
+    ${c.notas ? `<div class="small muted">${esc(c.notas)}</div>` : ''}
+    <div class="small emp-vis">${vis.length ? `Última visita: <b>${fechaCorta(vis[0].fecha)}</b> · ${vis.length} visita(s) en 60 días` : 'Sin visitas recientes'}${prox ? ` · Próxima: <b>${fechaCorta(prox.fecha)}</b>` : ''}${proyectos.length ? ` · ${proyectos.length} proyecto(s)` : ''}</div>
+    ${c.direccion || c.ubicacion ? `<div class="fila-btn"><a class="btn s" target="_blank" rel="noopener" href="${esc(maps(c))}">${icon('pin')} Ver en Maps</a><a class="btn s" target="_blank" rel="noopener" href="${esc(ruta(c))}">Cómo llegar</a></div>` : ''}
+  </div>`).join('') || '<p class="vacio">No hay empresas con ese filtro.</p>'}</div>`;
+}
+
+/* ================= Maletas de herramienta ================= */
+// Contenido de cada maleta (en el recurso) + movimientos de entrega y devolución con novedades.
+const esMaleta = r => r && r.tipo === 'herramienta' && (/maleta/i.test(r.nombre) || (r.contenido || []).length);
+const lineasCont = txt => String(txt || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => { const m = /^(\d+)\s*[x×]?\s+(.+)$/i.exec(l); return { id: uid('h'), item: (m ? m[2] : l).trim(), cant: m ? Number(m[1]) : 1 }; });
+const contTxt = cont => (cont || []).map(h => (h.cant > 1 ? h.cant + ' ' : '') + h.item).join('\n');
+function movsMaleta(rid) { return arr('maletas').filter(m => m.recursoId === rid).sort((a, b) => b.ts.localeCompare(a.ts)); }
+function estadoMaleta(rid) { const u = movsMaleta(rid)[0]; return u && u.tipo === 'entrega' ? { fuera: true, mov: u } : { fuera: false, mov: u }; }
+function vMaletas() {
+  const ms = recursos(true).filter(esMaleta);
+  return `<div class="barra"><h1 class="tit-v">Maletas de herramienta</h1></div>
+  <p class="small muted">Al entregar una maleta se revisa lo que lleva; al devolverla se marca cada herramienta y se reporta cualquier novedad.</p>
+  <div class="grid-p">${ms.map(r => { const e = estadoMaleta(r.id), cont = r.contenido || [], m = e.mov, nov = m && m.tipo === 'devolucion' ? (m.items || []).filter(i => i.estado !== 'ok') : [];
+    return `<div class="card maleta${e.fuera ? ' fuera' : ''}${nov.length ? ' con-nov' : ''}"><div class="p-top"><b>${esc(r.nombre)}</b><span class="sp"></span>${e.fuera ? `<span class="tag info">Entregada</span>` : '<span class="tag ok">En bodega</span>'}${nov.length ? '<span class="tag mal">Novedad</span>' : ''}</div>
+      ${e.fuera ? `<div class="small">A <b>${esc(persona(m.responsable || m.por))}</b> · ${fechaCorta(m.fecha)}${m.codigo ? ' · ' + esc(m.codigo) : ''}</div>` : m ? `<div class="small muted">Devuelta por ${esc(persona(m.por))} · ${tiempoRel(m.ts)}</div>` : ''}
+      ${nov.length ? `<div class="small txt-mal">${nov.map(i => `${i.estado === 'falta' ? 'Falta' : 'Dañado'}: ${esc(i.item)}${i.nota ? ' (' + esc(i.nota) + ')' : ''}`).join('<br>')}</div>` : ''}
+      <details><summary class="small">${cont.length} herramienta(s)</summary><ul class="lista-h">${cont.map(h => `<li>${h.cant > 1 ? `<b>${h.cant}</b> ` : ''}${esc(h.item)}</li>`).join('') || '<li class="muted">Sin contenido registrado.</li>'}</ul></details>
+      <div class="fila-btn">${e.fuera ? `<button class="btn s p" data-on="movMaleta" data-arg="${r.id}|devolucion">Registrar devolución</button>` : `<button class="btn s p" data-on="movMaleta" data-arg="${r.id}|entrega">Registrar entrega</button>`}${esAdmin() ? `<button class="btn s" data-on="editRecurso" data-arg="${r.id}">Editar contenido</button>` : ''}<button class="btn s" data-on="histMaleta" data-arg="${r.id}">Historial</button></div></div>`; }).join('') || '<p class="vacio">No hay maletas registradas. Créalas en Ajustes → Recursos (tipo Herramientas, con "Maleta" en el nombre).</p>'}</div>`;
+}
+function movMaleta(arg) {
+  const [rid, tipo] = arg.split('|'), r = S.data.recursos.get(rid), cont = r.contenido || [], e = estadoMaleta(rid);
+  if (!cont.length) return toast(esAdmin() ? 'Primero registra el contenido de la maleta (Editar contenido).' : 'Esta maleta aún no tiene contenido registrado. Avísale al administrador.', 'mal');
+  const prev = tipo === 'devolucion' && e.mov ? e.mov : null;
+  const mios = arr('proyectos').filter(p => p.estado === 'activo' && (esAdmin() || (p.asignados || []).includes(S.email)));
+  openModal(`<h2>${tipo === 'entrega' ? 'Entrega' : 'Devolución'} · ${esc(r.nombre)}</h2>
+  ${tipo === 'entrega' ? `<div class="f2"><div><label for="mm_r">Responsable</label><select id="mm_r">${(esAdmin() ? usuarios() : usuarios().filter(u => u.id === S.email)).map(u => `<option value="${esc(u.id)}"${u.id === S.email ? ' selected' : ''}>${esc(u.nombre || u.id)}</option>`).join('')}</select></div><div><label for="mm_p">Proyecto (opcional)</label><select id="mm_p"><option value="">—</option>${mios.map(p => `<option value="${p.id}">${esc(p.codigo)}</option>`).join('')}</select></div></div>`
+    : `<p class="small">Entregada a <b>${esc(persona(prev.responsable || prev.por))}</b> el ${fechaCorta(prev.fecha)}${prev.codigo ? ' para ' + esc(prev.codigo) : ''}.</p>`}
+  <p class="small muted">${tipo === 'entrega' ? 'Marca lo que va completo. Si algo no está, cámbialo a "Falta" o "Dañado".' : 'Revisa cada herramienta antes de recibirla.'}</p>
+  <div class="chk-h">${cont.map(h => `<div class="fila-h"><span>${h.cant > 1 ? `<b>${h.cant}</b> ` : ''}${esc(h.item)}</span><select data-h="${h.id}" aria-label="Estado de ${esc(h.item)}"><option value="ok">✓ Completo</option><option value="falta">Falta</option><option value="danada">Dañado</option></select><input data-hn="${h.id}" placeholder="Nota" aria-label="Nota de ${esc(h.item)}"></div>`).join('')}</div>
+  <label for="mm_n">Observaciones</label><textarea id="mm_n" rows="2"></textarea>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarMovMaleta" data-arg="${arg}">Guardar ${tipo === 'entrega' ? 'entrega' : 'devolución'}</button></div>`, true);
+}
+async function guardarMovMaleta(arg) {
+  const [rid, tipo] = arg.split('|'), r = S.data.recursos.get(rid), e = estadoMaleta(rid);
+  const items = (r.contenido || []).map(h => ({ item: h.item, cant: h.cant, estado: $(`[data-h="${h.id}"]`).value, nota: $(`[data-hn="${h.id}"]`).value.trim() }));
+  const nov = items.filter(i => i.estado !== 'ok'), pid = tipo === 'entrega' ? $('#mm_p').value : (e.mov && e.mov.proyectoId) || '', p = pid ? proy(pid) : null;
+  const responsable = tipo === 'entrega' ? $('#mm_r').value : (e.mov && (e.mov.responsable || e.mov.por)) || S.email;
+  const mov = { id: uid('mv'), recursoId: rid, maleta: r.nombre, tipo, fecha: hoy(), ts: new Date().toISOString(), por: S.email, responsable, proyectoId: pid, codigo: p ? p.codigo : '', items, novedades: nov.length, nota: $('#mm_n').value.trim() };
+  closeModal();
+  const txt = `${tipo === 'entrega' ? 'entregó' : 'devolvió'} ${r.nombre}${tipo === 'entrega' && responsable !== S.email ? ' a ' + persona(responsable) : ''}${nov.length ? ' con novedad: ' + nov.map(i => (i.estado === 'falta' ? 'falta ' : 'dañado ') + i.item).join(', ') : ' completa'}`;
+  evento(nov.length ? 'maleta-nov' : 'maleta', txt, p);
+  await seguro(() => guardar('maletas', mov), nov.length ? `Guardado con ${nov.length} novedad(es)` : (tipo === 'entrega' ? 'Entrega registrada' : 'Devolución registrada: completa'));
+}
+function histMaleta(rid) {
+  const r = S.data.recursos.get(rid), ms = movsMaleta(rid).slice(0, 30);
+  openModal(`<h2>Historial · ${esc(r.nombre)}</h2>${ms.map(m => `<div class="bit"><small>${fechaCorta(m.fecha)} · ${esc(persona(m.por))}${m.codigo ? ' · ' + esc(m.codigo) : ''}</small><b>${m.tipo === 'entrega' ? 'Entrega a ' + esc(persona(m.responsable || m.por)) : 'Devolución'}</b>${m.novedades ? ` <span class="tag mal">${m.novedades} novedad(es)</span><div class="small">${(m.items || []).filter(i => i.estado !== 'ok').map(i => `${i.estado === 'falta' ? 'Falta' : 'Dañado'}: ${esc(i.item)}${i.nota ? ' (' + esc(i.nota) + ')' : ''}`).join('<br>')}</div>` : ' · completa'}${m.nota ? `<div class="small muted">${esc(m.nota)}</div>` : ''}</div>`).join('') || '<p class="vacio">Sin movimientos (últimos 4 meses).</p>'}
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+}
+
 const H = {
   cerrar: closeModal, salirApp: () => salir(),
   entrarGoogle: () => entrar().catch(e => toast(e.code === 'auth/unauthorized-domain' ? 'Falta autorizar este dominio en Firebase (ver guía, paso 4).' : 'No se pudo iniciar sesión.', 'mal')),
@@ -808,7 +987,9 @@ const H = {
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
-  editLista, guardarLista, guardarRegistro, verFoto,
+  editLista, guardarLista, guardarRegistro, verFoto, verNovedades, movMaleta, guardarMovMaleta, histMaleta,
+  irProyNov: pid => { closeModal(); ir('proyecto/' + pid); },
+  permisoAvisos: async () => { try { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Avisos activados en este dispositivo' : 'No se activaron los avisos', r === 'granted' ? '' : 'mal'); if (r === 'granted') notificar('IPSUPPORT', 'Así te llegarán las novedades del equipo.'); verNovedades(); } catch (e) { toast('Este navegador no permite avisos', 'mal'); } },
   quitarSel: i => { FT.sel.splice(Number(i), 1); render(); },
   borrarFotoB: id => confirmar('La foto se eliminará para todos (en Drive queda en la papelera).', async () => { const f = FT.lista.find(x => x.id === id); try { if (f && f.driveId) await drive('borrar', { proyecto: FT.pid, archivo: f.driveId }).catch(e => console.warn(e)); await borrarFoto(FT.pid, id); toast('Foto eliminada'); } catch (e) { toast('No se pudo eliminar', 'mal'); } }, 'Eliminar'),
   addFalta: pid => agregarEn(pid, 'faltantes', 'fl_new', { resuelto: false }),
@@ -828,15 +1009,16 @@ const H = {
   guardarUsuario: async id => { const e = (id || $('#us_e').value).trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Correo no válido', 'mal'); closeModal(); await seguro(() => guardar('usuarios', { id: e, nombre: $('#us_n').value.trim(), rol: $('#us_r').value, activo: $('#us_a').checked }), 'Usuario guardado'); },
   borrarUsuario: id => confirmar('Esta persona ya no podrá entrar.', () => seguro(() => borrar('usuarios', id), 'Usuario eliminado')),
   editCliente: id => editCliente(id || null),
-  guardarCliente: async id => { const s = (id || $('#cl_s').value).trim().toUpperCase().replace(/\s+/g, ''); if (!s) return toast('Escribe la sigla', 'mal'); if (!id && S.data.clientes.get(s)) return toast('Esa sigla ya existe', 'mal'); closeModal(); await seguro(() => guardar('clientes', { id: s, sigla: s, nombre: $('#cl_n').value.trim() || s, zona: $('#cl_z').value, grupo: $('#cl_g').checked ? 'GHT' : '' }), 'Cliente guardado'); },
+  guardarCliente: async id => { const s = (id || $('#cl_s').value).trim().toUpperCase().replace(/\s+/g, ''); if (!s) return toast('Escribe la sigla', 'mal'); if (!id && S.data.clientes.get(s)) return toast('Esa sigla ya existe', 'mal'); closeModal(); const prev = S.data.clientes.get(s) || {}; await seguro(() => guardar('clientes', { ...prev, id: s, sigla: s, nombre: $('#cl_n').value.trim() || s, zona: $('#cl_z').value, grupo: $('#cl_g').checked ? 'GHT' : '', direccion: $('#cl_d').value.trim(), ciudad: $('#cl_c').value.trim(), ubicacion: $('#cl_u').value.trim(), contacto: $('#cl_k').value.trim(), telefono: $('#cl_t').value.trim(), notas: $('#cl_o').value.trim() }), 'Empresa guardada'); },
   borrarCliente: id => confirmar('Se eliminará el cliente ' + esc(id) + '. Los proyectos conservan su código.', () => seguro(() => borrar('clientes', id), 'Cliente eliminado')),
   editRecurso: id => editRecurso(id || null),
-  guardarRecurso: async id => { const n = $('#rc_n').value.trim(); if (!n) return toast('Escribe el nombre', 'mal'); closeModal(); const prev = id ? S.data.recursos.get(id) : {}; await seguro(() => guardar('recursos', { ...prev, id: id || uid('rec'), nombre: n, tipo: $('#rc_t').value, activo: $('#rc_a').checked }), 'Recurso guardado'); },
+  guardarRecurso: async id => { const n = $('#rc_n').value.trim(); if (!n) return toast('Escribe el nombre', 'mal'); closeModal(); const prev = id ? S.data.recursos.get(id) : {}; const t = $('#rc_t').value, cont = t === 'herramienta' ? lineasCont($('#rc_h').value).map(h => { const v = (prev.contenido || []).find(x => x.item.toLowerCase() === h.item.toLowerCase()); return v ? { ...h, id: v.id } : h; }) : []; await seguro(() => guardar('recursos', { ...prev, id: id || uid('rec'), nombre: n, tipo: t, activo: $('#rc_a').checked, contenido: cont }), 'Recurso guardado'); },
   borrarRecurso: id => confirmar('Se eliminará el recurso. Las actividades pasadas conservan la referencia.', () => seguro(() => borrar('recursos', id), 'Recurso eliminado')),
   borrarDemo: () => confirmar('Se borrarán todos los datos de demostración de este navegador.', async () => { localStorage.removeItem('ips-demo'); location.reload(); }, 'Borrar'),
 };
 const CH = {
   fotosSel,
+  zonaE: (a, el) => { st.ze = el.value; render(); },
   despFecha: (a, el) => { if (el.value) { st.fecha = el.value; ir('despacho/' + el.value); } },
   progFecha: (a, el) => { if (el.value) { st.fechaProg = el.value; ir('programacion/' + el.value); } },
   toggleHerr: (a, el) => { st.herr = el.checked; render(); },
@@ -845,6 +1027,7 @@ const CH = {
 };
 document.addEventListener('click', e => { const el = e.target.closest('[data-on]'); if (!el || !el.dataset.on) return; const fn = H[el.dataset.on]; if (!fn) return; if (el.tagName === 'A' && !el.getAttribute('href')) e.preventDefault(); fn(el.dataset.arg, el, e); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el.dataset.arg, el, e); });
+document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarE') { st.qe = el.value; clearTimeout(H.qeT); H.qeT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarE"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarP') { st.q = el.value; clearTimeout(H.qT); H.qT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarP"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 $('#fab').addEventListener('click', () => {
   openModal(`<h2>Agregar</h2><div class="menu-fab"><button class="btn grande" data-on="capturar">${icon('plus')}<span><b>Nota rápida</b><small>Lo que te pidieron, sin fecha</small></span></button>
