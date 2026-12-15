@@ -286,7 +286,7 @@ function editAct(id, pre) {
   <label for="fa_tit">Título</label><input id="fa_tit" value="${esc(a.titulo || '')}" placeholder="Visita técnica, reunión con…, entrega de material…">
   <div class="f3"><div><label for="fa_fecha">Fecha</label><input type="date" id="fa_fecha" value="${a.fecha}"></div><div><label for="fa_ini">Desde</label><input type="time" id="fa_ini" value="${a.jornadaCompleta ? '' : a.inicio || ''}" step="900"></div><div><label for="fa_fin">Hasta</label><input type="time" id="fa_fin" value="${a.jornadaCompleta ? '' : a.fin || ''}" step="900"></div></div>
   <label class="chk"><input type="checkbox" id="fa_jor"${a.jornadaCompleta ? ' checked' : ''}> Toda la jornada</label>
-  <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy').replace('— Sin proyecto —</option>', '— Sin proyecto —</option><option value="__nuevo">＋ Crear proyecto nuevo…</option>')}</div></div>
+  <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy').replace('</select>', '<option value="__nuevo">＋ Crear proyecto nuevo…</option></select>')}</div></div>
   <div id="fa_np" class="card" hidden><b>Nuevo proyecto</b><div class="f3"><div><label for="fa_nps">Sigla</label><input id="fa_nps" list="siglas2" style="text-transform:uppercase" placeholder="QFC"><datalist id="siglas2">${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}">`).join('')}</datalist></div><div><label for="fa_npn">Número</label><input id="fa_npn" inputmode="numeric" placeholder="124"></div><div><label for="fa_npt">Tipo</label><select id="fa_npt">${L.TIPOS_PROYECTO.map(t => `<option>${esc(t)}</option>`).join('')}</select></div></div><label for="fa_npd">Descripción</label><input id="fa_npd" placeholder="Qué se va a hacer"><p class="small muted">Se crea con el checklist y las etapas del modelo de su tipo, y queda ligado a esta actividad.</p></div>
   <label for="fa_lugar">Lugar / dirección</label><input id="fa_lugar" value="${esc(a.lugar || '')}" placeholder="Dirección o sede del cliente">
   <label>Recursos que ocupa (se bloquean en ese horario)</label>${chkRecursos(a.recursos, 'fa_rec')}
@@ -537,13 +537,6 @@ function opsCalendario(p) {
   const resumen = [nuevos.length ? `${nuevos.length} día(s) reservados en el calendario` : '', borrar.length ? `${borrar.length} día(s) liberados` : ''].filter(Boolean).join(' · ');
   return { ops: nuevos, borrar, resumen };
 }
-async function finalizarProy(id) {
-  const p = proy(id); if (!p || !esAdmin()) return;
-  const t = hoy(), fut = arr('actividades').filter(a => a.proyectoId === id && a.tipo === 'obra' && a.estado !== 'cancelada' && a.estado !== 'hecha' && a.fecha > t);
-  if (!confirm(`¿Finalizar ${p.codigo} hoy?` + (fut.length ? `\nSe liberan ${fut.length} día(s) reservados en el calendario.` : ''))) return;
-  await seguro(async () => { await actualizar('proyectos', id, { estado: 'finalizado', fechaFin: t, actualizado: new Date().toISOString(), actualizadoPor: S.email }); for (const a of fut) await borrar('actividades', a.id).catch(() => {}); }, 'Proyecto finalizado' + (fut.length ? ` · ${fut.length} día(s) liberados` : ''));
-  evento && evento('completo', 'finalizó el proyecto', p);
-}
 const sinEquipo = a => !(a.recursos || []).some(r => recTipo(r) === 'equipo') && !(a.personas || []).length;
 function editEquipo(aid) {
   const a = S.data.actividades.get(aid); if (!a) return; const p = a.proyectoId ? proy(a.proyectoId) : null;
@@ -723,7 +716,7 @@ function vProyecto() {
   return `<a class="lnk" href="#proyectos">← Proyectos</a>
   <section class="p-head"><div><span class="codigo grande">${esc(p.codigo)}</span> <span class="tag">${esc(p.tipo)}</span>${cli.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}${p.estado !== 'activo' ? ` <span class="tag">${esc(p.estado)}</span>` : ''}
     <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
-    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button>${p.estado === 'activo' ? `<button class="btn" data-on="finalizarProy" data-arg="${p.id}">✓ Finalizar</button>` : ''}<a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
+    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
   ${adm ? `<p class="small muted acceso">Acceso del personal: ${(p.asignados || []).length ? (p.asignados || []).map(persona).map(esc).join(', ') : 'nadie todavía (se da al programar personas en el proyecto)'}</p>` : ''}
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
@@ -1111,7 +1104,7 @@ const H = {
   programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
   provisionalNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, estado: 'provisional', fecha: hoy() }); },
   estadoNota: arg => { const [id, e] = arg.split('|'); seguro(() => actualizar('bandeja', id, { estado: e }), e === 'hecho' ? 'Marcado como hecho' : 'Descartado'); },
-  nuevoProy: id => nuevoProy(id || null), finalizarProy, guardarProy: id => guardarProy(id || null),
+  nuevoProy: id => nuevoProy(id || null), guardarProy: id => guardarProy(id || null),
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
