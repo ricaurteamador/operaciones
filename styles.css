@@ -163,7 +163,7 @@ a.card.proy:hover{border-color:var(--pri)}
 .add{display:flex;gap:6px;margin-top:10px}.add input{flex:1}
 .falta{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
 .falta small,.bit small{display:block;color:var(--muted);font-size:12px}
-.bit{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.bit{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px;white-space:pre-wrap}
 .etapa{display:flex;align-items:center;gap:10px;padding:6px 0;font-size:14px}
 .etapa small{margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:11px}
 .estado-b{width:26px;height:26px;border-radius:50%;border:2px solid var(--line2);background:var(--card);display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:#fff;cursor:pointer;flex:0 0 auto;padding:0;font-size:13px}
@@ -202,3 +202,4 @@ a.card.proy:hover{border-color:var(--pri)}
 @media (max-width:520px){.usuario span{display:none}.kpis{grid-template-columns:1fr 1fr}.kpis div:nth-child(3){border-left:0}.kpis div{border-top:1px solid var(--line)}}
 
 .lista-ed{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}.lista-ed textarea{font-size:14.5px;line-height:1.45}.lista-g{display:flex;flex-direction:column;justify-content:flex-end;gap:6px}.lista-g .chk{margin:0}
+.galeria{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:6px;margin:8px 0}.g-it{position:relative;padding:0;border:0;aspect-ratio:1;overflow:hidden;border-radius:4px;background:var(--line);cursor:pointer;min-height:0}.g-it img{width:100%;height:100%;object-fit:cover;display:block}.g-x{position:absolute;top:3px;right:3px;width:26px;height:26px;min-height:0;padding:0;border-radius:50%;border:0;background:rgba(0,0,0,.65);color:#fff;font-size:17px;line-height:1;cursor:pointer}.g-carga{display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted);cursor:default;text-align:center;padding:4px}.foto-g{display:block;max-width:100%;max-height:68vh;margin:0 auto;border-radius:4px}.acceso{margin:-4px 0 10px}#bt_new{margin-top:4px}
