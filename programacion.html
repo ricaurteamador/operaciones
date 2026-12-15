@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="top"><div class="marca"><span class="nodo-m" aria-hidden="true"></span><div><b>IPSUPPORT</b><small>Programación del equipo</small></div></div></header>
+<header class="top"><a class="marca" href="./" title="Ir a la app"><span class="nodo-m" aria-hidden="true"></span><div><b>IPSUPPORT</b><small>Programación del equipo</small></div></a><a class="btn p s entrar-app" href="./">Entrar a la app</a></header>
 <div id="red" class="red" hidden>Sin conexión · mostrando la última versión guardada</div>
 <main id="app"><div class="centro"><div class="pulso"></div><p class="muted">Cargando programación…</p></div></main>
 <script type="module">
@@ -42,7 +42,7 @@ async function cargar() {
     else error('No se pudo cargar. Revisa tu conexión e intenta de nuevo.');
   }
 }
-function error(t) { $('#app').innerHTML = `<div class="login card"><h1>Programación</h1><p>${esc(t)}</p><button class="btn" onclick="location.reload()">Reintentar</button></div>`; }
+function error(t) { $('#app').innerHTML = `<div class="login card"><h1>Programación</h1><p>${esc(t)}</p><div class="fila-btn"><button class="btn" onclick="location.reload()">Reintentar</button><a class="btn p" href="./">Entrar a la app</a></div></div>`; }
 function pintar() {
   const dias = Object.keys(datos.dias || {}).filter(d => d >= hoy).sort();
   if (!dias.length) return error('No hay programación publicada para hoy ni para los próximos días.');
@@ -59,7 +59,7 @@ function pintar() {
     ${i.herramientas.length ? `<div class="small"><b>Herramienta:</b> ${i.herramientas.map(esc).join(', ')}</div>` : ''}
     ${i.material.length ? `<div class="small"><b>Material:</b><ul style="margin:4px 0 0;padding-left:18px">${i.material.map(m => `<li>${esc(m.item)} — ${esc(m.cantidad)} <span class="muted">(${esc(m.estado)})</span></li>`).join('')}</ul></div>` : ''}
     ${i.instrucciones ? `<div class="instr">${esc(i.instrucciones)}</div>` : ''}</div>`).join('')}</div>` : '<p class="vacio">No hay asignaciones para este día.</p>'}
-  <p class="small muted" style="margin-top:20px">Para marcar avances del checklist entra a la app con tu Gmail.</p>`;
+  <div class="card entrar-pie"><div><b>¿Vas a trabajar en un proyecto?</b><p class="small muted">Entra a la app con tu Gmail para ver tus proyectos, marcar el checklist y subir fotos e información.</p></div><a class="btn p" href="./">Entrar a la app</a></div>`;
   document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { sel = b.dataset.d; pintar(); });
 }
 window.addEventListener('online', cargar); window.addEventListener('offline', () => $('#red').hidden = false);
