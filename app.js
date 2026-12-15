@@ -286,7 +286,8 @@ function editAct(id, pre) {
   <label for="fa_tit">Título</label><input id="fa_tit" value="${esc(a.titulo || '')}" placeholder="Visita técnica, reunión con…, entrega de material…">
   <div class="f3"><div><label for="fa_fecha">Fecha</label><input type="date" id="fa_fecha" value="${a.fecha}"></div><div><label for="fa_ini">Desde</label><input type="time" id="fa_ini" value="${a.jornadaCompleta ? '' : a.inicio || ''}" step="900"></div><div><label for="fa_fin">Hasta</label><input type="time" id="fa_fin" value="${a.jornadaCompleta ? '' : a.fin || ''}" step="900"></div></div>
   <label class="chk"><input type="checkbox" id="fa_jor"${a.jornadaCompleta ? ' checked' : ''}> Toda la jornada</label>
-  <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy')}</div></div>
+  <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy').replace('</select>', '<option value="__nuevo">＋ Crear proyecto nuevo…</option></select>')}</div></div>
+  <div id="fa_np" class="card" hidden><b>Nuevo proyecto</b><div class="f3"><div><label for="fa_nps">Sigla</label><input id="fa_nps" list="siglas2" style="text-transform:uppercase" placeholder="QFC"><datalist id="siglas2">${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}">`).join('')}</datalist></div><div><label for="fa_npn">Número</label><input id="fa_npn" inputmode="numeric" placeholder="124"></div><div><label for="fa_npt">Tipo</label><select id="fa_npt">${L.TIPOS_PROYECTO.map(t => `<option>${esc(t)}</option>`).join('')}</select></div></div><label for="fa_npd">Descripción</label><input id="fa_npd" placeholder="Qué se va a hacer"><p class="small muted">Se crea con el checklist y las etapas del modelo de su tipo, y queda ligado a esta actividad.</p></div>
   <label for="fa_lugar">Lugar / dirección</label><input id="fa_lugar" value="${esc(a.lugar || '')}" placeholder="Dirección o sede del cliente">
   <label>Recursos que ocupa (se bloquean en ese horario)</label>${chkRecursos(a.recursos, 'fa_rec')}
   <label>Personas asignadas</label>${chkPersonas(a.personas, 'fa_per')}
@@ -296,7 +297,7 @@ function editAct(id, pre) {
   <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarAct" data-arg="${id}">Eliminar</button><a class="btn" target="_blank" rel="noopener" href="${gcal(a)}">${icon('bell')} Alarma en Google Calendar</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarAct">Guardar</button></div>`, true);
   ['fa_fecha', 'fa_ini', 'fa_fin', 'fa_jor', 'fa_cli', 'fa_estado'].forEach(k => $('#' + k).addEventListener('change', revisarAct));
   $('#hoja').onchange = e => { if (e.target.name === 'fa_rec' || e.target.name === 'fa_per') revisarAct(); };
-  $('#fa_proy').addEventListener('change', () => { const p = proy($('#fa_proy').value); if (p) { if (!$('#fa_cli').value) $('#fa_cli').value = p.sigla; if (!$('#fa_lugar').value) $('#fa_lugar').value = p.lugar || ''; } revisarAct(); });
+  $('#fa_proy').addEventListener('change', () => { const nv = $('#fa_proy').value === '__nuevo'; $('#fa_np').hidden = !nv; if (nv) { if (!$('#fa_nps').value) $('#fa_nps').value = $('#fa_cli').value; $('#fa_nps').focus(); } const p = proy($('#fa_proy').value); if (p) { if (!$('#fa_cli').value) $('#fa_cli').value = p.sigla; if (!$('#fa_lugar').value) $('#fa_lugar').value = p.lugar || ''; } revisarAct(); });
   revisarAct();
 }
 function leerAct() {
@@ -346,8 +347,18 @@ async function guardarAct() {
   if ($('#fa_okfh') && !$('#fa_okfh').checked) return toast('Confirma que se agenda fuera de horario', 'mal');
   if ($('#fa_okz') && !$('#fa_okz').checked) return toast('Confirma el aviso de zonas', 'mal');
   a.fueraHorario = L.fueraDeHorario(a.fecha, a.jornadaCompleta ? null : a.inicio, a.fin);
+  let np = null;
+  if (a.proyectoId === '__nuevo') {
+    const sg = $('#fa_nps').value.trim().toUpperCase().replace(/\s+/g, ''), n = $('#fa_npn').value.trim(), codigo = sg + '-' + n, tipo = $('#fa_npt').value;
+    if (!sg || !n) return toast('Escribe la sigla y el número del proyecto nuevo', 'mal');
+    if (arr('proyectos').some(p => p.codigo === codigo)) return toast('Ya existe un proyecto ' + codigo, 'mal');
+    const [mc, me] = L.modeloPorTipo(tipo), ck = modelosDe('checklist')[mc] || [], et = modelosDe('etapas')[me] || [];
+    np = { id: uid('pr'), sigla: sg, numero: n, codigo, tipo, descripcion: $('#fa_npd').value.trim(), lugar: a.lugar, fechaInicio: a.fecha, diasEstimados: 1, fechaPactada: '', estado: 'activo', creado: new Date().toISOString(), etapas: et.map(e => ({ n: e, estado: e === 'Propuesta' ? 'hecho' : 'pendiente' })), checklist: ck.map(t => ({ id: uid('ck'), texto: t, hecho: false })), faltantes: [], materiales: [], bitacora: [], atrasos: [] };
+    a.proyectoId = np.id; if (!a.clienteSigla) a.clienteSigla = sg;
+  }
   closeModal();
   await seguro(async () => {
+    if (np) { const ops = [{ col: 'proyectos', obj: np }]; if (!S.data.clientes.get(np.sigla)) ops.push({ col: 'clientes', obj: { id: np.sigla, sigla: np.sigla, nombre: np.sigla, zona: '', grupo: '' } }); await lote(ops); }
     await guardar('actividades', a);
     if (actCtx.pre.bandejaId) await actualizar('bandeja', actCtx.pre.bandejaId, { estado: 'programado', actividadId: a.id, fechaProgramada: a.fecha });
   }, a.estado === 'provisional' ? 'Reserva provisional guardada (vence en 3 días)' : 'Actividad guardada');
