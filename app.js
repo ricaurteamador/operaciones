@@ -44,9 +44,11 @@ function ir(h) { if (location.hash === '#' + h) render(); else location.hash = h
 let hashPrevio = location.hash;
 window.addEventListener('hashchange', () => {
   if (modalSucio()) { history.pushState(null, '', hashPrevio || '#'); toast('Tienes texto sin guardar. Pulsa Guardar o Cancelar antes de salir.', 'mal'); return; }
+  if (!esAdmin() && st.vista === 'proyecto' && st.proyecto && hayCambios(st.proyecto) && !confirm('Tienes cambios sin guardar en este proyecto. ¿Salir sin guardar?')) { history.pushState(null, '', hashPrevio || '#'); return; }
+  if (st.vista === 'proyecto' && PEND.pid === st.proyecto) { PEND.pid = null; PEND.ck = new Map(); }
   hashPrevio = location.hash; closeModal(); leerHash(); render(); window.scrollTo(0, 0);
 });
-window.addEventListener('beforeunload', e => { if (modalSucio()) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (modalSucio() || (fase === 'app' && !esAdmin() && st.vista === 'proyecto' && hayCambios(st.proyecto))) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ================= Arranque ================= */
 let fase = 'cargando';
@@ -534,7 +536,7 @@ function registroCampo(p) {
     <label for="bt_new" class="small muted">Información levantada, medidas, novedades del día… y las fotos.</label>
     <textarea id="bt_new" rows="4" data-pid="${p.id}" placeholder="Escribe aquí lo que levantaste en sitio">${esc(draft)}</textarea>
     ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it"><img src="${f.mini}" alt="Foto por guardar ${i + 1}"><button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
-    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos<input type="file" id="ft_in" accept="image/*" multiple hidden data-change="fotosSel"></label><span class="sp"></span><button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button></div>
+    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos<input type="file" id="ft_in" accept="image/*" multiple hidden data-change="fotosSel"></label><span class="sp"></span>${esAdmin() ? `<button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button>` : ''}</div>
     <h3>Fotos <span class="muted small">${FT.lista.length}</span>${esAdmin() && (FT.lista.find(f => f.carpeta) || {}).carpeta ? ` <a class="lnk small" target="_blank" rel="noopener" href="${esc(FT.lista.find(f => f.carpeta).carpeta)}">Abrir carpeta en Drive</a>` : ''}</h3>
     ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(persona(f.por))}"><img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy"></button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
     <h3>Bitácora</h3>${(p.bitacora || []).slice(-10).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}${b.fotos ? ' · ' + b.fotos + ' foto(s)' : ''}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}`;
@@ -561,6 +563,56 @@ async function fotosSel(a, el) {
   if (!files.length) return;
   FT.cargando += files.length; render();
   for (const f of files) { try { FT.sel.push(await prepararFoto(f)); } catch (e) { console.warn(e); toast('No se pudo leer una foto', 'mal'); } FT.cargando--; render(); }
+}
+/* ---------- Guardar (equipo): checklist + faltante + registro + fotos en un solo paso ---------- */
+const PEND = { pid: null, ck: new Map() };
+function hayCambios(pid) {
+  const v = id => (($('#' + id) || {}).value || '').trim();
+  return !!((PEND.pid === pid && PEND.ck.size) || v('bt_new') || v('fl_new') || v('ck_new') || (FT.pid === pid && FT.sel.length));
+}
+async function guardarTodo(pid) {
+  const p = proy(pid); if (!p) return;
+  if (FT.cargando) return toast('Espera a que terminen de procesarse las fotos', 'mal');
+  const val = id => { const el = $('#' + id); return el ? el.value.trim() : ''; };
+  const texto = val('bt_new'), falta = val('fl_new'), nuevoCk = val('ck_new'), fotos = FT.pid === pid ? FT.sel.slice() : [], cambios = PEND.pid === pid ? new Map(PEND.ck) : new Map();
+  if (!texto && !falta && !nuevoCk && !fotos.length && !cambios.size) return toast('No hay cambios para guardar', 'mal');
+  const ahora = new Date().toISOString(), campos = {}, resumen = [];
+  if (cambios.size || nuevoCk) {
+    let ck = (p.checklist || []).map(c => cambios.has(c.id) ? { ...c, hecho: cambios.get(c.id), por: cambios.get(c.id) ? S.email : null, ts: cambios.get(c.id) ? ahora : null } : c);
+    if (nuevoCk) ck = [...ck, { id: uid('x'), texto: nuevoCk, hecho: false, por: S.email, ts: ahora }];
+    campos.checklist = ck;
+    const hechos = [...cambios].filter(([, v]) => v).length, quitados = cambios.size - hechos, tot = ck.filter(c => c.hecho).length;
+    if (hechos) resumen.push(`${hechos} ítem(s) completado(s)`); if (quitados) resumen.push(`${quitados} desmarcado(s)`); if (nuevoCk) resumen.push('1 ítem nuevo');
+    evento('checklist', `actualizó el checklist: ${[...cambios].filter(([, v]) => v).map(([id]) => '«' + ((p.checklist || []).find(c => c.id === id) || {}).texto + '»').join(', ') || 'sin ítems completados'}${nuevoCk ? ' + nuevo: ' + nuevoCk : ''} (${tot}/${ck.length})`, p);
+  }
+  if (falta) { campos.faltantes = [...(p.faltantes || []), { id: uid('x'), texto: falta, resuelto: false, por: S.email, ts: ahora }]; resumen.push('1 faltante reportado'); evento('faltante', 'reportó que falta: ' + falta, p); }
+  if (texto || fotos.length) {
+    campos.bitacora = [...(p.bitacora || []), { id: uid('x'), texto: texto || ('Se agregaron ' + fotos.length + ' foto(s)'), por: S.email, ts: ahora, fotos: fotos.length || null }];
+    resumen.push(fotos.length ? `registro con ${fotos.length} foto(s)` : 'registro de campo');
+    evento('registro', `guardó un registro de campo${fotos.length ? ' con ' + fotos.length + ' foto(s)' : ''}${texto ? ': ' + texto.slice(0, 120) : ''}`, p);
+  }
+  openModal(`<div class="exito"><div class="pulso"></div><h2>Guardando…</h2><p class="muted">${fotos.length ? `Subiendo ${fotos.length} foto(s) a Drive. No cierres la app.` : 'Un momento.'}</p></div>`);
+  let error = null;
+  try { await Promise.race([actualizar('proyectos', pid, campos), new Promise(r => setTimeout(r, 6000))]); } catch (e) { error = e; } // sin señal no se espera: queda en cola
+  const pendFotos = fotos.length ? await subirFotos(pid, fotos, texto.slice(0, 200)) : 0;
+  if (error && error.code === 'permission-denied') { closeModal(); return toast('No tienes permiso para guardar en este proyecto.', 'mal'); }
+  // limpiar lo ya guardado
+  PEND.pid = null; PEND.ck = new Map(); if (FT.pid === pid) FT.sel = [];
+  ['bt_new', 'fl_new', 'ck_new'].forEach(id => { const el = $('#' + id); if (el) el.value = ''; });
+  try { localStorage.removeItem(BORR_REG(pid)); } catch (e) {}
+  openModal(`<div class="exito"><div class="ok-ico">✓</div><h2>Guardado con éxito</h2><p>${esc(p.codigo)}: ${esc(resumen.join(' · '))}.</p>${!S.online || error ? '<p class="small muted">Estás sin señal: quedó guardado en el celular y se enviará solo cuando vuelva la conexión.</p>' : ''}${pendFotos ? `<p class="small muted">${pendFotos} foto(s) se pasarán a Drive en cuanto sea posible.</p>` : ''}<p class="small muted">Volviendo a tus proyectos…</p></div>`);
+  setTimeout(() => { closeModal(); ir('proyectos'); }, 2200);
+}
+async function subirFotos(pid, fotos, nota) { // devuelve cuántas quedaron pendientes de pasar a Drive
+  let pend = 0;
+  const local = f => guardarFoto(pid, { ...f, nota }).catch(e => console.warn(e));
+  if (driveUrl() && S.online && S.modo === 'firebase') {
+    for (const [i, f] of fotos.entries()) {
+      try { const r = await drive('subir', { proyecto: pid, img: f.img, nota, nombre: nombreFoto(fotos.length, i) }); const { img, ...resto } = f; await guardarFoto(pid, { ...resto, nota, driveId: r.id, carpeta: r.carpeta }); }
+      catch (e) { console.warn('drive', e); pend++; local(f); }
+    }
+  } else { fotos.forEach(local); pend = S.modo === 'firebase' ? fotos.length : 0; }
+  return pend;
 }
 async function guardarRegistro(pid) {
   const p = proy(pid), ta = $('#bt_new'), texto = ta ? ta.value.trim() : '', fotos = FT.sel.slice();
@@ -614,11 +666,11 @@ function vProyecto() {
     <section class="card"><h2>Checklist <span class="muted small">${(p.checklist || []).filter(c => c.hecho).length}/${(p.checklist || []).length}</span>${adm ? ` <button class="btn s" data-on="editLista" data-arg="${p.id}|checklist">Editar</button>` : ''}</h2>
       ${(p.checklist || []).length ? '' : `<p class="vacio">Sin ítems.${adm ? ' Pulsa Editar para escribirlos o cargar un modelo.' : ''}</p>`}
       <div class="barra-av"><i style="width:${av}%"></i></div>
-      ${(p.checklist || []).map(c => `<label class="ck${c.hecho ? ' hecho' : ''}"><input type="checkbox" data-change="toggleCk" data-arg="${p.id}|${c.id}"${c.hecho ? ' checked' : ''}><span>${esc(c.texto)}${c.hecho && c.por ? `<small>${esc(persona(c.por))} · ${tiempoRel(c.ts)}</small>` : ''}</span></label>`).join('')}
-      <div class="add"><input id="ck_new" placeholder="Agregar ítem al checklist"><button class="btn s" data-on="addCk" data-arg="${p.id}">Agregar</button></div></section>
+      ${(p.checklist || []).map(c => { const pend = PEND.pid === p.id && PEND.ck.has(c.id), h = pend ? PEND.ck.get(c.id) : c.hecho; return `<label class="ck${h ? ' hecho' : ''}${pend ? ' pend' : ''}"><input type="checkbox" data-change="toggleCk" data-arg="${p.id}|${c.id}"${h ? ' checked' : ''}><span>${esc(c.texto)}${pend ? '<small class="pend-t">Sin guardar</small>' : h && c.por ? `<small>${esc(persona(c.por))} · ${tiempoRel(c.ts)}</small>` : ''}</span></label>`; }).join('')}
+      <div class="add"><input id="ck_new" placeholder="Agregar ítem al checklist">${adm ? `<button class="btn s" data-on="addCk" data-arg="${p.id}">Agregar</button>` : ''}</div></section>
     <section class="card"><h2>Qué falta ${falt.length ? `<span class="tag mal">${falt.length}</span>` : ''}</h2>
       ${falt.map(f => `<div class="falta"><div>${esc(f.texto)}<small>${esc(persona(f.por))} · ${tiempoRel(f.ts)}</small></div>${adm ? `<button class="btn s" data-on="resolverFalta" data-arg="${p.id}|${f.id}">Resuelto</button>` : ''}</div>`).join('') || '<p class="vacio">Nada reportado.</p>'}
-      <div class="add"><input id="fl_new" placeholder="Reportar algo que falta (material, herramienta…)"><button class="btn s" data-on="addFalta" data-arg="${p.id}">Reportar</button></div>
+      <div class="add"><input id="fl_new" placeholder="Reportar algo que falta (material, herramienta…)">${adm ? `<button class="btn s" data-on="addFalta" data-arg="${p.id}">Reportar</button>` : ''}</div>
       ${registroCampo(p)}</section>
   </div>
   <div class="cols">
@@ -629,10 +681,17 @@ function vProyecto() {
       <h3>Programación del proyecto</h3>${acts.map(a => `<div class="item-r" data-on="${adm ? 'editAct' : ''}" data-arg="${a.id}"><b>${fechaCorta(a.fecha)}</b> · ${esc(a.titulo)} · ${(a.recursos || []).filter(r => recTipo(r) === 'equipo' || recTipo(r) === 'vehiculo').map(recNombre).map(esc).join(', ')}</div>`).join('') || '<p class="vacio">Aún no programado.</p>'}
       ${adm ? `<div class="fila-btn"><button class="btn s" data-on="entregaMat" data-arg="${p.id}">${icon('truck')} Agendar entrega de material</button></div>` : ''}
       ${(p.atrasos || []).length ? `<h3>Motivos de atraso</h3>${p.atrasos.map(x => `<div class="item-r"><b>${fechaCorta(x.fecha)}</b> · ${esc(x.motivo)}${x.nota ? ' — ' + esc(x.nota) : ''}</div>`).join('')}` : ''}</section>
-  </div>`;
+  </div>
+  ${adm ? '' : `<div class="barra-guardar"><span class="small" id="bg_txt">${PEND.pid === p.id && PEND.ck.size ? PEND.ck.size + ' cambio(s) en el checklist sin guardar' : 'Marca el checklist, escribe lo que levantaste o agrega fotos, y pulsa Guardar.'}</span><button class="btn p grande" data-on="guardarTodo" data-arg="${p.id}">Guardar</button></div>`}`;
 }
 async function toggleCk(arg, el) {
   const [pid, cid] = arg.split('|'), p = proy(pid);
+  if (!esAdmin()) { // el equipo marca y luego pulsa Guardar
+    if (PEND.pid !== pid) { PEND.pid = pid; PEND.ck = new Map(); }
+    const orig = !!((p.checklist || []).find(c => c.id === cid) || {}).hecho;
+    if (el.checked === orig) PEND.ck.delete(cid); else PEND.ck.set(cid, el.checked);
+    render(); return;
+  }
   const checklist = (p.checklist || []).map(c => c.id === cid ? { ...c, hecho: el.checked, por: el.checked ? S.email : null, ts: el.checked ? new Date().toISOString() : null } : c);
   const it = (p.checklist || []).find(c => c.id === cid) || {}, hechos = checklist.filter(c => c.hecho).length;
   evento(el.checked ? 'checklist' : 'checklist-x', `${el.checked ? 'completó' : 'desmarcó'} «${it.texto || ''}» (${hechos}/${checklist.length})`, p);
@@ -987,7 +1046,7 @@ const H = {
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
-  editLista, guardarLista, guardarRegistro, verFoto, verNovedades, movMaleta, guardarMovMaleta, histMaleta,
+  editLista, guardarLista, guardarRegistro, verFoto, guardarTodo, verNovedades, movMaleta, guardarMovMaleta, histMaleta,
   irProyNov: pid => { closeModal(); ir('proyecto/' + pid); },
   permisoAvisos: async () => { try { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Avisos activados en este dispositivo' : 'No se activaron los avisos', r === 'granted' ? '' : 'mal'); if (r === 'granted') notificar('IPSUPPORT', 'Así te llegarán las novedades del equipo.'); verNovedades(); } catch (e) { toast('Este navegador no permite avisos', 'mal'); } },
   quitarSel: i => { FT.sel.splice(Number(i), 1); render(); },
