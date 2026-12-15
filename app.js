@@ -537,6 +537,13 @@ function opsCalendario(p) {
   const resumen = [nuevos.length ? `${nuevos.length} día(s) reservados en el calendario` : '', borrar.length ? `${borrar.length} día(s) liberados` : ''].filter(Boolean).join(' · ');
   return { ops: nuevos, borrar, resumen };
 }
+async function finalizarProy(id) {
+  const p = proy(id); if (!p || !esAdmin()) return;
+  const t = hoy(), fut = arr('actividades').filter(a => a.proyectoId === id && a.tipo === 'obra' && a.estado !== 'cancelada' && a.estado !== 'hecha' && a.fecha > t);
+  if (!confirm(`¿Finalizar ${p.codigo} hoy?` + (fut.length ? `\nSe liberan ${fut.length} día(s) reservados en el calendario.` : ''))) return;
+  await seguro(async () => { await actualizar('proyectos', id, { estado: 'finalizado', fechaFin: t, actualizado: new Date().toISOString(), actualizadoPor: S.email }); for (const a of fut) await borrar('actividades', a.id).catch(() => {}); }, 'Proyecto finalizado' + (fut.length ? ` · ${fut.length} día(s) liberados` : ''));
+  evento && evento('completo', 'finalizó el proyecto', p);
+}
 const sinEquipo = a => !(a.recursos || []).some(r => recTipo(r) === 'equipo') && !(a.personas || []).length;
 function editEquipo(aid) {
   const a = S.data.actividades.get(aid); if (!a) return; const p = a.proyectoId ? proy(a.proyectoId) : null;
@@ -716,7 +723,7 @@ function vProyecto() {
   return `<a class="lnk" href="#proyectos">← Proyectos</a>
   <section class="p-head"><div><span class="codigo grande">${esc(p.codigo)}</span> <span class="tag">${esc(p.tipo)}</span>${cli.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}${p.estado !== 'activo' ? ` <span class="tag">${esc(p.estado)}</span>` : ''}
     <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
-    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button><a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
+    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button>${p.estado === 'activo' ? `<button class="btn" data-on="finalizarProy" data-arg="${p.id}">✓ Finalizar</button>` : ''}<a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
   ${adm ? `<p class="small muted acceso">Acceso del personal: ${(p.asignados || []).length ? (p.asignados || []).map(persona).map(esc).join(', ') : 'nadie todavía (se da al programar personas en el proyecto)'}</p>` : ''}
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
@@ -1104,7 +1111,7 @@ const H = {
   programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
   provisionalNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, estado: 'provisional', fecha: hoy() }); },
   estadoNota: arg => { const [id, e] = arg.split('|'); seguro(() => actualizar('bandeja', id, { estado: e }), e === 'hecho' ? 'Marcado como hecho' : 'Descartado'); },
-  nuevoProy: id => nuevoProy(id || null), guardarProy: id => guardarProy(id || null),
+  nuevoProy: id => nuevoProy(id || null), finalizarProy, guardarProy: id => guardarProy(id || null),
   borrarProy: id => confirmar('Se eliminará el proyecto con su checklist. Las actividades ya agendadas se conservan.', () => seguro(async () => { await borrar('proyectos', id); ir('proyectos'); }, 'Proyecto eliminado')),
   filtroP: f => { st.filtro = f; render(); },
   addCk: pid => agregarEn(pid, 'checklist', 'ck_new', { hecho: false }),
