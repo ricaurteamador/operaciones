@@ -200,3 +200,5 @@ a.card.proy:hover{border-color:var(--pri)}
 .toast.on{opacity:1}.toast.mal{background:var(--mal);color:#fff}
 @media (prefers-reduced-motion:reduce){.pulso{animation:none}.toast{transition:none}}
 @media (max-width:520px){.usuario span{display:none}.kpis{grid-template-columns:1fr 1fr}.kpis div:nth-child(3){border-left:0}.kpis div{border-top:1px solid var(--line)}}
+
+.lista-ed{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}.lista-ed textarea{font-size:14.5px;line-height:1.45}.lista-g{display:flex;flex-direction:column;justify-content:flex-end;gap:6px}.lista-g .chk{margin:0}
