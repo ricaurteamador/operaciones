@@ -112,6 +112,12 @@ export function guardarFoto(pid, foto) { // no se espera la confirmación: sin s
   if (S.modo === 'firebase') { const { id, ...rest } = o; return FB.setDoc(FB.doc(fs, 'proyectos', pid, 'fotos', id), rest); }
   const l = fotosDemo(pid); l.unshift(o); localStorage.setItem('ips-fotos-' + pid, JSON.stringify(l)); if (demoFotoCb[pid]) demoFotoCb[pid](l); return Promise.resolve();
 }
+export function actualizarFoto(pid, id, campos, quitarImg) { // pasa la foto a Drive: guarda el id y quita la imagen pesada
+  if (S.modo !== 'firebase') return Promise.resolve();
+  const c = limpio(campos); if (quitarImg) c.img = FB.deleteField();
+  return FB.updateDoc(FB.doc(fs, 'proyectos', pid, 'fotos', id), c);
+}
+export async function tokenSesion() { return S.modo === 'firebase' && auth.currentUser ? auth.currentUser.getIdToken() : null; }
 export function borrarFoto(pid, id) {
   if (S.modo === 'firebase') return FB.deleteDoc(FB.doc(fs, 'proyectos', pid, 'fotos', id));
   const l = fotosDemo(pid).filter(f => f.id !== id); localStorage.setItem('ips-fotos-' + pid, JSON.stringify(l)); if (demoFotoCb[pid]) demoFotoCb[pid](l); return Promise.resolve();
