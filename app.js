@@ -38,7 +38,12 @@ function leerHash() {
   if (st.vista === 'programacion') st.fechaProg = a || st.fechaProg || L.siguienteLaborable(hoy());
 }
 function ir(h) { if (location.hash === '#' + h) render(); else location.hash = h; }
-window.addEventListener('hashchange', () => { closeModal(); leerHash(); render(); window.scrollTo(0, 0); });
+let hashPrevio = location.hash;
+window.addEventListener('hashchange', () => {
+  if (modalSucio()) { history.pushState(null, '', hashPrevio || '#'); toast('Tienes texto sin guardar. Pulsa Guardar o Cancelar antes de salir.', 'mal'); return; }
+  hashPrevio = location.hash; closeModal(); leerHash(); render(); window.scrollTo(0, 0);
+});
+window.addEventListener('beforeunload', e => { if (modalSucio()) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ================= Arranque ================= */
 let fase = 'cargando';
@@ -207,10 +212,28 @@ function vCalendario() {
 }
 
 /* ================= FORMULARIO DE ACTIVIDAD ================= */
-function openModal(html, ancho) { $('#hoja').onchange = null; $('#hoja').innerHTML = html; $('#hoja').className = 'hoja' + (ancho ? ' ancha' : ''); $('#modal').classList.add('on'); const f = $('#hoja input:not([type=checkbox]),#hoja textarea'); if (f && window.innerWidth > 700) f.focus(); }
-function closeModal() { $('#modal').classList.remove('on'); }
-$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+/* Protección de formularios: no se pierde lo escrito por Esc, clic afuera, retroceder o recargar */
+let sucio = false;
+const BORRADOR = 'ips_borrador';
+const modalSucio = () => sucio && $('#modal').classList.contains('on');
+const tituloModal = () => { const h = $('#hoja h2'); return h ? h.textContent.trim() : ''; };
+function guardarBorrador() {
+  const campos = {}; $('#hoja').querySelectorAll('input[id]:not([type=checkbox]):not([type=radio]),textarea[id],select[id]').forEach(el => { if (!el.disabled) campos[el.id] = el.value; });
+  try { localStorage.setItem(BORRADOR, JSON.stringify({ titulo: tituloModal(), campos, ts: Date.now() })); } catch (e) {}
+}
+function borrarBorrador() { try { localStorage.removeItem(BORRADOR); } catch (e) {} }
+function recuperarBorrador() {
+  let b = null; try { b = JSON.parse(localStorage.getItem(BORRADOR) || 'null'); } catch (e) {}
+  if (!b || b.titulo !== tituloModal() || Date.now() - b.ts > 864e5) return;
+  let n = 0; for (const [id, v] of Object.entries(b.campos || {})) { const el = document.getElementById(id); if (el && $('#hoja').contains(el) && !el.disabled && v && el.value !== v) { el.value = v; n++; } }
+  if (n) { sucio = true; toast('Recuperé lo que estabas escribiendo.'); }
+}
+$('#hoja').addEventListener('input', e => { if (e.target.matches('input:not([type=checkbox]):not([type=radio]),textarea')) { sucio = true; guardarBorrador(); } });
+function openModal(html, ancho) { sucio = false; $('#hoja').onchange = null; $('#hoja').innerHTML = html; $('#hoja').className = 'hoja' + (ancho ? ' ancha' : ''); $('#modal').classList.add('on'); recuperarBorrador(); const f = $('#hoja input:not([type=checkbox]),#hoja textarea'); if (f && window.innerWidth > 700) f.focus(); }
+function closeModal() { sucio = false; borrarBorrador(); $('#modal').classList.remove('on'); }
+function cerrarSiLimpio() { if (modalSucio()) { toast('Tienes texto sin guardar. Pulsa Guardar o Cancelar.', 'mal'); return; } closeModal(); }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') cerrarSiLimpio(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').classList.contains('on')) cerrarSiLimpio(); });
 
 function selClientes(val, id) { return `<select id="${id}"><option value="">— Sin cliente —</option>${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}"${s === val ? ' selected' : ''}>${esc(cliNombre(s))}</option>`).join('')}</select>`; }
 function selProyectos(val, id) { return `<select id="${id}"><option value="">— Sin proyecto —</option>${arr('proyectos').filter(p => p.estado === 'activo' || p.id === val).sort((a, b) => a.codigo.localeCompare(b.codigo)).map(p => `<option value="${p.id}"${p.id === val ? ' selected' : ''}>${esc(p.codigo)} · ${esc(p.tipo)}</option>`).join('')}</select>`; }
