@@ -8,7 +8,10 @@ const $ = s => document.querySelector(s);
 const arr = c => [...S.data[c].values()];
 const esAdmin = () => S.rol === 'admin';
 const ORD = { persona: 0, equipo: 1, vehiculo: 2, herramienta: 3 };
-const recursos = (todos) => arr('recursos').filter(r => todos || r.activo !== false).sort((a, b) => (ORD[a.tipo] - ORD[b.tipo]) || (a.orden || 0) - (b.orden || 0) || a.nombre.localeCompare(b.nombre));
+/* Orden: por tipo; dentro del tipo, por número del nombre (Equipo 1, 2, 3, 4…) y luego alfabético. Así un recurso nuevo cae en su lugar. */
+const numNombre = n => { const m = String(n || '').match(/(\d+)\s*$/); return m ? Number(m[1]) : null; };
+const ordenRec = (a, b) => (ORD[a.tipo] - ORD[b.tipo]) || String(a.nombre || '').replace(/\s*\d+\s*$/, '').localeCompare(String(b.nombre || '').replace(/\s*\d+\s*$/, ''), 'es', { sensitivity: 'base' }) || (numNombre(a.nombre) ?? 0) - (numNombre(b.nombre) ?? 0) || String(a.nombre).localeCompare(String(b.nombre), 'es');
+const recursos = (todos) => arr('recursos').filter(r => todos || r.activo !== false).sort(ordenRec);
 const recNombre = id => (S.data.recursos.get(id) || {}).nombre || id;
 const recTipo = id => (S.data.recursos.get(id) || {}).tipo;
 const clientes = () => Object.fromEntries(arr('clientes').map(c => [c.sigla, c]));
@@ -203,12 +206,12 @@ function vCalendario() {
     const yo = acts.filter(a => (a.recursos || []).includes('yo')).length, prov = acts.filter(a => a.estado === 'provisional').length;
     cells += `<div class="dia${d.getMonth() !== m - 1 ? ' fuera' : ''}${f === hoy() ? ' hoy' : ''}${fest || d.getDay() === 0 ? ' libre' : ''}" data-on="irDia" data-arg="${f}">
       <div class="num">${d.getDate()}</div>${fest ? `<div class="fest">${esc(fest)}</div>` : ''}
-      <div class="eqs">${!L.esLaborable(f) ? '' : eqs.map((e, k) => { const a = acts.find(x => (x.recursos || []).includes(e.id)); return `<span class="eqd${a ? ' ocu' : ''}" title="${esc(e.nombre)}${a ? ': ' + esc(a.titulo) : ': libre'}">${'E' + (k + 1)}</span>`; }).join('')}</div>
+      <div class="eqs">${!L.esLaborable(f) ? '' : eqs.map((e, k) => { const a = acts.find(x => (x.recursos || []).includes(e.id)); return `<span class="eqd${a ? ' ocu' : ''}" title="${esc(e.nombre)}${a ? ': ' + esc(a.titulo) : ': libre'}">${'E' + (numNombre(e.nombre) ?? (k + 1))}</span>`; }).join('')}</div>
       ${yo ? `<div class="mini">Tú: ${yo}</div>` : ''}${prov ? `<div class="mini prov">${prov} por confirmar</div>` : ''}</div>`;
   }
   return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">${MESES[m - 1]} ${y}</h1></div>
   <div class="cal"><div class="cab">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">${cells}</div></div>
-  <p class="muted small">E1, E2, E3 en azul = equipo ocupado ese día. Toca un día para abrir su despacho.</p>`;
+  <p class="muted small">E1, E2… en azul = equipo ocupado ese día (el número es el del equipo). Toca un día para abrir su despacho.</p>`;
 }
 
 /* ================= FORMULARIO DE ACTIVIDAD ================= */
