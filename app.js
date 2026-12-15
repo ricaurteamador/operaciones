@@ -67,6 +67,8 @@ function sincronizarAsignados() {
   if (!calHecho && S.data.actividades.size + S.data.proyectos.size > 0) { calHecho = true; // una vez por sesión: proyectos con días que aún no tienen bloque
     const ops = [], dels = []; arr('proyectos').filter(p => p.estado === 'activo').forEach(p => { const c = opsCalendario(p); ops.push(...c.ops); dels.push(...c.borrar); });
     if (ops.length) lote(ops).catch(e => console.warn('calendario', e)); dels.forEach(a => borrar('actividades', a.id).catch(() => {}));
+    [1, 2, 3].forEach(n => { const m = S.data.recursos.get('maleta' + n); if (m && !S.data.recursos.get('maleta' + n + '_1')) ops.push({ col: 'recursos', obj: { id: 'maleta' + n + '_1', nombre: 'Maleta de herramienta ' + n + '.1', tipo: 'herramienta', activo: true, de: 'maleta' + n, contenido: [] } }); });
+    const ms = ops.filter(o => o.col === 'recursos'); if (ms.length) lote(ms).catch(e => console.warn('maletas', e));
   }
   const m = new Map();
   arr('actividades').forEach(a => { if (!a.proyectoId || a.estado === 'cancelada') return; const s = m.get(a.proyectoId) || new Set(); (a.personas || []).forEach(e => e && s.add(String(e).toLowerCase())); m.set(a.proyectoId, s); });
@@ -340,6 +342,7 @@ function horasLibresRec(a) {
 async function guardarAct() {
   const { a, bloqueo } = revisarAct();
   if (!a.titulo) return toast('Escribe un título', 'mal');
+  if (!(a.instrucciones || '').trim() && a.estado !== 'cancelada') return toast('Escribe las instrucciones para el equipo', 'mal');
   if (!a.fecha) return toast('Elige la fecha', 'mal');
   if (!a.jornadaCompleta && !a.inicio) return toast('Indica la hora de inicio o marca "Toda la jornada"', 'mal');
   if (toMin(a.fin) <= toMin(a.inicio)) return toast('La hora final debe ser después de la inicial', 'mal');
@@ -561,6 +564,7 @@ function editEquipo(aid) {
 async function guardarEquipo(aid) {
   const a = S.data.actividades.get(aid), eq = $('#ee_eq').value, per = marcados('ee_per'), herr = marcados('ee_rec'), ins = $('#ee_ins').value.trim();
   const todos = $('#ee_todos') && $('#ee_todos').checked;
+  if (!ins) return toast('Escribe las instrucciones para el equipo', 'mal');
   const objetivo = [a, ...(todos ? arr('actividades').filter(x => x.proyectoId === a.proyectoId && x.tipo === 'obra' && x.fecha > a.fecha && x.estado !== 'cancelada') : [])];
   const nuevos = objetivo.map(x => ({ ...x, recursos: [...(eq ? [eq] : []), ...herr], personas: per, instrucciones: ins, auto: false }));
   const todas = arr('actividades'), choques = nuevos.map(x => ({ x, c: L.conflictos(x, todas.filter(o => !objetivo.some(y => y.id === o.id))) })).filter(z => z.c.length);
@@ -648,7 +652,7 @@ async function guardarTodo(pid) {
   if (FT.cargando) return toast('Espera a que terminen de procesarse las fotos', 'mal');
   const val = id => { const el = $('#' + id); return el ? el.value.trim() : ''; };
   const texto = val('bt_new'), falta = val('fl_new'), nuevoCk = val('ck_new'), fotos = FT.pid === pid ? FT.sel.slice() : [], cambios = PEND.pid === pid ? new Map(PEND.ck) : new Map();
-  if (!texto && !falta && !nuevoCk && !fotos.length && !cambios.size) return toast('No hay cambios para guardar', 'mal');
+  if (!texto) return toast('El registro de campo es obligatorio: escribe lo que se hizo', 'mal');
   const ahora = new Date().toISOString(), campos = {}, resumen = [];
   if (cambios.size || nuevoCk) {
     let ck = (p.checklist || []).map(c => cambios.has(c.id) ? { ...c, hecho: cambios.get(c.id), por: cambios.get(c.id) ? S.email : null, ts: cambios.get(c.id) ? ahora : null } : c);
@@ -689,7 +693,7 @@ async function subirFotos(pid, fotos, nota) { // devuelve cuántas quedaron pend
 }
 async function guardarRegistro(pid) {
   const p = proy(pid), ta = $('#bt_new'), texto = ta ? ta.value.trim() : '', fotos = FT.sel.slice();
-  if (!texto && !fotos.length) return toast('Escribe la información o agrega fotos', 'mal');
+  if (!texto) return toast('El registro de campo es obligatorio', 'mal');
   if (FT.cargando) return toast('Espera a que terminen de procesarse las fotos', 'mal');
   if (ta) ta.value = ''; try { localStorage.removeItem(BORR_REG(pid)); } catch (e) {}
   FT.sel = [];
@@ -1151,7 +1155,7 @@ const H = {
   guardarUsuario: async id => { const e = (id || $('#us_e').value).trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) return toast('Correo no válido', 'mal'); closeModal(); await seguro(() => guardar('usuarios', { id: e, nombre: $('#us_n').value.trim(), rol: $('#us_r').value, activo: $('#us_a').checked }), 'Usuario guardado'); },
   borrarUsuario: id => confirmar('Esta persona ya no podrá entrar.', () => seguro(() => borrar('usuarios', id), 'Usuario eliminado')),
   editCliente: id => editCliente(id || null),
-  guardarCliente: async id => { const s = (id || $('#cl_s').value).trim().toUpperCase().replace(/\s+/g, ''); if (!s) return toast('Escribe la sigla', 'mal'); if (!id && S.data.clientes.get(s)) return toast('Esa sigla ya existe', 'mal'); closeModal(); const prev = S.data.clientes.get(s) || {}; await seguro(() => guardar('clientes', { ...prev, id: s, sigla: s, nombre: $('#cl_n').value.trim() || s, zona: $('#cl_z').value, grupo: $('#cl_g').checked ? 'GHT' : '', direccion: $('#cl_d').value.trim(), ciudad: $('#cl_c').value.trim(), ubicacion: $('#cl_u').value.trim(), contacto: $('#cl_k').value.trim(), telefono: $('#cl_t').value.trim(), notas: $('#cl_o').value.trim() }), 'Empresa guardada'); },
+  guardarCliente: async id => { const s = (id || $('#cl_s').value).trim().toUpperCase().replace(/\s+/g, ''); if (!s) return toast('Escribe la sigla', 'mal'); if (!$('#cl_n').value.trim() || !$('#cl_z').value || !$('#cl_u').value.trim()) return toast('Nombre de la empresa, zona y ubicación en Google Maps son obligatorios', 'mal'); if (!id && S.data.clientes.get(s)) return toast('Esa sigla ya existe', 'mal'); closeModal(); const prev = S.data.clientes.get(s) || {}; await seguro(() => guardar('clientes', { ...prev, id: s, sigla: s, nombre: $('#cl_n').value.trim() || s, zona: $('#cl_z').value, grupo: $('#cl_g').checked ? 'GHT' : '', direccion: $('#cl_d').value.trim(), ciudad: $('#cl_c').value.trim(), ubicacion: $('#cl_u').value.trim(), contacto: $('#cl_k').value.trim(), telefono: $('#cl_t').value.trim(), notas: $('#cl_o').value.trim() }), 'Empresa guardada'); },
   borrarCliente: id => confirmar('Se eliminará el cliente ' + esc(id) + '. Los proyectos conservan su código.', () => seguro(() => borrar('clientes', id), 'Cliente eliminado')),
   editRecurso: id => editRecurso(id || null),
   guardarRecurso: async id => { const n = $('#rc_n').value.trim(); if (!n) return toast('Escribe el nombre', 'mal'); closeModal(); const prev = id ? S.data.recursos.get(id) : {}; const t = $('#rc_t').value, cont = t === 'herramienta' ? lineasCont($('#rc_h').value).map(h => { const v = (prev.contenido || []).find(x => x.item.toLowerCase() === h.item.toLowerCase()); return v ? { ...h, id: v.id } : h; }) : []; await seguro(() => guardar('recursos', { ...prev, id: id || uid('rec'), nombre: n, tipo: t, activo: $('#rc_a').checked, contenido: cont }), 'Recurso guardado'); },
