@@ -48,7 +48,10 @@ function suscribir() {
     S.listo = true; onChangeCb(col);
   }, err => { console.warn(col, err.code); onChangeCb('error:' + col); }));
   escuchar('actividades', FB.query(FB.collection(fs, 'actividades'), FB.where('fecha', '>=', desde)));
-  ['proyectos', 'clientes', 'recursos', 'usuarios', 'config'].forEach(c => escuchar(c, FB.collection(fs, c)));
+  // Líderes y técnicos solo reciben los proyectos donde están asignados.
+  const colP = FB.collection(fs, 'proyectos');
+  escuchar('proyectos', S.rol === 'admin' ? colP : FB.query(colP, FB.where('asignados', 'array-contains', S.email)));
+  ['clientes', 'recursos', 'usuarios', 'config'].forEach(c => escuchar(c, FB.collection(fs, c)));
   if (S.rol === 'admin') escuchar('bandeja', FB.collection(fs, 'bandeja'));
 }
 export async function entrar() {
@@ -96,6 +99,24 @@ export async function guardarPrivado(proyId, data) {
   if (S.modo === 'firebase') await FB.setDoc(FB.doc(fs, 'proyectos', proyId, 'privado', 'costos'), limpio(data));
   else localStorage.setItem('ips-priv-' + proyId, JSON.stringify(data));
 }
+// Fotos del registro de campo: subcolección proyectos/{id}/fotos (imagen comprimida dentro del documento).
+const fotosDemo = pid => { try { return JSON.parse(localStorage.getItem('ips-fotos-' + pid) || '[]'); } catch (e) { return []; } };
+const demoFotoCb = {};
+export function escucharFotos(pid, cb) {
+  if (S.modo !== 'firebase') { demoFotoCb[pid] = cb; cb(fotosDemo(pid)); return () => { delete demoFotoCb[pid]; }; }
+  return FB.onSnapshot(FB.query(FB.collection(fs, 'proyectos', pid, 'fotos'), FB.orderBy('ts', 'desc')),
+    s => cb(s.docs.map(d => ({ ...d.data(), id: d.id }))), e => { console.warn('fotos', e.code); cb([], e); });
+}
+export function guardarFoto(pid, foto) { // no se espera la confirmación: sin señal queda en cola y se envía después
+  const o = limpio({ ...foto, por: S.email, ts: new Date().toISOString() });
+  if (S.modo === 'firebase') { const { id, ...rest } = o; return FB.setDoc(FB.doc(fs, 'proyectos', pid, 'fotos', id), rest); }
+  const l = fotosDemo(pid); l.unshift(o); localStorage.setItem('ips-fotos-' + pid, JSON.stringify(l)); if (demoFotoCb[pid]) demoFotoCb[pid](l); return Promise.resolve();
+}
+export function borrarFoto(pid, id) {
+  if (S.modo === 'firebase') return FB.deleteDoc(FB.doc(fs, 'proyectos', pid, 'fotos', id));
+  const l = fotosDemo(pid).filter(f => f.id !== id); localStorage.setItem('ips-fotos-' + pid, JSON.stringify(l)); if (demoFotoCb[pid]) demoFotoCb[pid](l); return Promise.resolve();
+}
+
 // Programación pública (link sin cuenta)
 export async function publicar(token, contenido) {
   const doc = { json: JSON.stringify(contenido), publicado: new Date().toISOString() };
