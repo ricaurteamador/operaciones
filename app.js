@@ -1040,7 +1040,8 @@ function vEmpresas() {
   <div class="barra filtros"><select data-change="zonaE" aria-label="Zona"><option value="">Todas las zonas</option>${Object.entries(L.ZONA_CORTA).map(([k, v]) => `<option value="${k}"${z === k ? ' selected' : ''}>${v}</option>`).join('')}<option value="sin"${z === 'sin' ? ' selected' : ''}>Sin zona</option></select>
   <input type="search" placeholder="Buscar empresa, dirección, contacto…" value="${esc(st.qe || '')}" data-input="buscarE" aria-label="Buscar empresa"></div>
   ${sinDir ? `<p class="small muted">${sinDir} empresa(s) aún sin dirección. Tócalas para completarla.</p>` : ''}
-  <div class="grid-p">${cs.map(({ c, vis, prox, proyectos }) => `<div class="card emp">
+  ${['centro', 'norte', 'occidente', 'antioquia', 'otra', ''].map(zk => { const g = cs.filter(x => (x.c.zona || '') === zk); return g.length ? `<section class="zona-mod"><h2>${zk ? esc(L.ZONAS[zk]) : 'Sin zona asignada'} <span class="tag">${g.length}</span></h2>${zk ? '' : '<p class="small muted">Elige la zona en cada empresa para moverla a su módulo.</p>'}${tarjetasEmp(g)}</section>` : ''; }).join('') || '<p class="vacio">No hay empresas con ese filtro.</p>'}`;
+  function tarjetasEmp(cs) { return `<div class="grid-p">${cs.map(({ c, vis, prox, proyectos }) => `<div class="card emp">
     <div class="p-top"><span class="codigo">${esc(c.sigla)}</span>${c.zona ? `<span class="tag">${L.ZONA_CORTA[c.zona]}</span>` : '<span class="tag warn">Sin zona</span>'}${c.grupo === 'GHT' ? '<span class="tag ght">GHT</span>' : ''}<span class="sp"></span><button class="btn s" data-on="editCliente" data-arg="${esc(c.sigla)}">Editar</button></div>
     <div class="p-desc">${esc(c.nombre && c.nombre !== c.sigla ? c.nombre : c.sigla)}</div>
     <div class="meta">${c.direccion ? esc(c.direccion) + (c.ciudad ? ', ' + esc(c.ciudad) : '') : '<span class="muted">Sin dirección</span>'}</div>
@@ -1048,7 +1049,8 @@ function vEmpresas() {
     ${c.notas ? `<div class="small muted">${esc(c.notas)}</div>` : ''}
     <div class="small emp-vis">${vis.length ? `Última visita: <b>${fechaCorta(vis[0].fecha)}</b> · ${vis.length} visita(s) en 60 días` : 'Sin visitas recientes'}${prox ? ` · Próxima: <b>${fechaCorta(prox.fecha)}</b>` : ''}${proyectos.length ? ` · ${proyectos.length} proyecto(s)` : ''}</div>
     ${c.direccion || c.ubicacion ? `<div class="fila-btn"><a class="btn s" target="_blank" rel="noopener" href="${esc(maps(c))}">${icon('pin')} Ver en Maps</a><a class="btn s" target="_blank" rel="noopener" href="${esc(ruta(c))}">Cómo llegar</a></div>` : ''}
-  </div>`).join('') || '<p class="vacio">No hay empresas con ese filtro.</p>'}</div>`;
+  ${c.zona ? '' : `<select class="s-zona" data-change="zonaCli" data-arg="${esc(c.sigla)}" aria-label="Asignar zona"><option value="">Asignar zona…</option>${Object.entries(L.ZONA_CORTA).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`}
+  </div>`).join('')}</div>`; }
 }
 
 /* ================= Maletas de herramienta ================= */
@@ -1164,7 +1166,7 @@ const H = {
   borrarDemo: () => confirmar('Se borrarán todos los datos de demostración de este navegador.', async () => { localStorage.removeItem('ips-demo'); location.reload(); }, 'Borrar'),
 };
 const CH = {
-  fotosSel,
+  fotosSel, zonaCli: (sig, el) => { if (el.value) seguro(() => actualizar('clientes', sig, { zona: el.value }), 'Zona asignada'); },
   zonaE: (a, el) => { st.ze = el.value; render(); },
   despFecha: (a, el) => { if (el.value) { st.fecha = el.value; ir('despacho/' + el.value); } },
   progFecha: (a, el) => { if (el.value) { st.fechaProg = el.value; ir('programacion/' + el.value); } },
