@@ -330,7 +330,9 @@ function revisarAct() {
       if (libres) out.push(libres);
     } else { const l = horasLibresRec(a); if (l) out.push(l); }
   }
+  const ok = { fa_okfh: $('#fa_okfh') && $('#fa_okfh').checked, fa_okz: $('#fa_okz') && $('#fa_okz').checked };
   box.innerHTML = out.join('');
+  for (const k in ok) if (ok[k] && $('#' + k)) $('#' + k).checked = true;
   return { a, bloqueo };
 }
 function horasLibresRec(a) {
