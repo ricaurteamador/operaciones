@@ -300,6 +300,7 @@ function editAct(id, pre) {
   <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarAct" data-arg="${id}">Eliminar</button><a class="btn" target="_blank" rel="noopener" href="${gcal(a)}">${icon('bell')} Alarma en Google Calendar</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarAct">Guardar</button></div>`, true);
   ['fa_fecha', 'fa_ini', 'fa_fin', 'fa_jor', 'fa_cli', 'fa_estado'].forEach(k => $('#' + k).addEventListener('change', revisarAct));
   $('#hoja').onchange = e => { if (e.target.name === 'fa_rec' || e.target.name === 'fa_per') revisarAct(); };
+  $('#fa_cli').addEventListener('change', () => { const c = clientes()[$('#fa_cli').value]; const l = $('#fa_lugar'); if (l && (!l.value.trim() || l.value === l.dataset.auto)) { l.value = l.dataset.auto = c ? [c.direccion, c.ciudad].filter(Boolean).join(', ') || c.ubicacion || '' : ''; } });
   $('#fa_proy').addEventListener('change', () => { const nv = $('#fa_proy').value === '__nuevo'; $('#fa_np').hidden = !nv; if (nv) { if (!$('#fa_nps').value) $('#fa_nps').value = $('#fa_cli').value; $('#fa_nps').focus(); } const p = proy($('#fa_proy').value); if (p) { if (!$('#fa_cli').value) $('#fa_cli').value = p.sigla; if (!$('#fa_lugar').value) $('#fa_lugar').value = p.lugar || ''; } revisarAct(); });
   revisarAct();
 }
