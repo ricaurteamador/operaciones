@@ -646,7 +646,7 @@ function editEquipo(aid) {
   const restantes = p ? arr('actividades').filter(x => x.proyectoId === p.id && x.tipo === 'obra' && x.fecha > a.fecha && x.estado !== 'cancelada').length : 0;
   openModal(`<h2>Equipo de trabajo · ${esc(p ? p.codigo : a.titulo)}</h2><p class="small muted">${fechaLarga(a.fecha)} · ${a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin)}${p ? ' · ' + esc(cliNombre(p.sigla)) : ''}</p>
   <label for="ee_eq">Equipo</label><select id="ee_eq"><option value="">— Sin equipo —</option>${eqs.map(e => `<option value="${e.id}"${e.id === eqAct ? ' selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>
-  <label>Personal</label>${chkPersonas(a.personas, 'ee_per', a.fecha)}
+  <label>Personal</label>${chkRecursos((a.recursos || []).filter(r => recTipo(r) === 'persona'), 'ee_rec', ['persona'])}${chkPersonas(a.personas, 'ee_per', a.fecha, true)}
   <label>Herramientas y carro</label>${chkRecursos((a.recursos || []).filter(r => recTipo(r) !== 'equipo'), 'ee_rec', ['vehiculo', 'herramienta'])}
   <label for="ee_ins">Instrucciones para el equipo <small>(se ven en la programación)</small></label><textarea id="ee_ins" rows="2">${esc(a.instrucciones || '')}</textarea>
   ${restantes ? `<label class="chk"><input type="checkbox" id="ee_todos"> Aplicar también a los ${restantes} día(s) siguientes del proyecto</label>` : ''}
