@@ -547,6 +547,11 @@ function nuevoProy(id) {
   <label for="np_d">Descripción</label><input id="np_d" value="${esc(p.descripcion || '')}" placeholder="Instalación de 16 cámaras sede norte">
   <label for="np_l">Lugar / dirección</label><input id="np_l" value="${esc(p.lugar || '')}">
   <div class="f3"><div><label for="np_i">Fecha de inicio</label><input type="date" id="np_i" value="${esc(p.fechaInicio || '')}"></div><div><label for="np_de">Días estimados (laborables)</label><input type="number" min="1" id="np_de" value="${esc(p.diasEstimados || 1)}"></div><div><label for="np_fp">Fecha pactada con cliente (opcional)</label><input type="date" id="np_fp" value="${esc(p.fechaPactada || '')}"></div></div>
+  ${(() => { const ref = id ? arr('actividades').filter(x => x.proyectoId === id && x.tipo === 'obra' && x.estado !== 'cancelada' && x.fecha >= hoy() && !sinEquipo(x)).sort((x, y) => x.fecha.localeCompare(y.fecha))[0] : null, rr = ref ? ref.recursos || [] : [], eqA = rr.find(r => recTipo(r) === 'equipo') || ''; return `<div class="asig"><div class="asig-t">Equipo de trabajo <small>(opcional · se agenda en todos los días del proyecto)</small></div>
+    <div class="asig-g"><b>Equipo</b><select id="np_eq"><option value="">— Asignar después en el Planeador —</option>${recursos().filter(r => r.tipo === 'equipo').map(e => `<option value="${e.id}"${e.id === eqA ? ' selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select></div>
+    <div class="asig-g"><b>Personal</b><div class="chks">${chkRecursos(rr.filter(r => recTipo(r) === 'persona'), 'np_rec', ['persona']).replace(/<div class="chks-t">[^<]*<\/div>|<\/?div[^>]*>/g, '')}${chkPersonas(ref ? ref.personas : [], 'np_per', '', true).replace(/^<div class="chks">|<\/div>$/g, '')}</div></div>
+    <div class="asig-g"><b>Vehículo, maletas y escaleras</b>${chkRecursos(rr.filter(r => recTipo(r) !== 'equipo'), 'np_rec', ['vehiculo', 'herramienta'])}</div>
+    <label for="np_ins">Instrucciones para el equipo</label><textarea id="np_ins" rows="2" placeholder="Obligatorio si asignas equipo">${esc(ref ? ref.instrucciones || '' : '')}</textarea></div>`; })()}
   ${id ? `<label for="np_e">Estado</label><select id="np_e">${[['activo', 'Activo'], ['finalizado', 'Finalizado'], ['cancelado', 'Cancelado']].map(([k, v]) => `<option value="${k}"${p.estado === k ? ' selected' : ''}>${v}</option>`).join('')}</select>` : (() => { const [mc, me] = L.modeloPorTipo(p.tipo); return bloqueLista('checklist', 'npc', mc, modelosDe('checklist')[mc]) + bloqueLista('etapas', 'npe', me, modelosDe('etapas')[me]); })()}
   <div id="np_err"></div>
   <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarProy" data-arg="${id}">Eliminar</button>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarProy" data-arg="${id || ''}">Guardar</button></div>`, true);
@@ -614,8 +619,20 @@ async function guardarProy(id) {
   const ops = [{ col: 'proyectos', obj: p }];
   if (!S.data.clientes.get(s)) ops.push({ col: 'clientes', obj: { id: s, sigla: s, nombre: s, zona: '', grupo: '' } });
   if (mods.length) ops.push(opModelos(mods));
-  const cal = opsCalendario(p); ops.push(...cal.ops);
-  closeModal(); await seguro(() => lote(ops), cal.resumen ? 'Proyecto guardado · ' + cal.resumen : 'Proyecto guardado');
+  const cal = opsCalendario(p);
+  const eqP = $('#np_eq') ? $('#np_eq').value : '', perP = marcados('np_per'), recP = marcados('np_rec'), insP = ($('#np_ins') ? $('#np_ins').value : '').trim();
+  let asignados = 0;
+  if (eqP || perP.length || recP.length) {
+    if (!insP) return toast('Escribe las instrucciones para el equipo', 'mal');
+    const ya = id ? arr('actividades').filter(x => x.proyectoId === id && x.tipo === 'obra' && x.estado !== 'cancelada' && x.fecha >= hoy() && diasProyecto(p).includes(x.fecha) && !cal.borrar.includes(x)) : [];
+    const obj = [...cal.ops.map(o => o.obj), ...ya], equipo = { recursos: [...(eqP ? [eqP] : []), ...recP], personas: perP, instrucciones: insP, auto: false };
+    obj.forEach(o => Object.assign(o, equipo));
+    const otras = arr('actividades').filter(o => !obj.some(y => y.id === o.id)), choques = obj.map(x => ({ x, c: L.conflictos(x, otras) })).filter(z => z.c.length);
+    if (choques.length) { $('#np_err').innerHTML = `<div class="aviso mal"><div><b>El equipo no está libre en todos los días:</b>${choques.map(z => `<div>• ${fechaCorta(z.x.fecha)}: ${z.c.map(c => esc(c.act.titulo) + ' (' + [...c.recursos.map(recNombre), ...c.personas.map(persona)].map(esc).join(', ') + ')').join('; ')}</div>`).join('')}<div class="small">Cambia el personal, la fecha de inicio, o deja el equipo para asignarlo en el Planeador.</div></div></div>`; $('#np_err').scrollIntoView({ block: 'center' }); return; }
+    ya.forEach(o => ops.push({ col: 'actividades', obj: o })); asignados = obj.length;
+  }
+  ops.push(...cal.ops);
+  closeModal(); await seguro(() => lote(ops), ['Proyecto guardado', cal.resumen, asignados ? `equipo agendado en ${asignados} día(s)` : ''].filter(Boolean).join(' · '));
   for (const a of cal.borrar) await borrar('actividades', a.id).catch(() => {});
   if (!id) ir('proyecto/' + p.id);
 }
