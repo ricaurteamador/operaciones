@@ -96,7 +96,7 @@ export const ZONAS = { centro: 'Zona centro (Chía)', norte: 'Zona norte (Tocanc
 export const ZONA_CORTA = { centro: 'Centro', norte: 'Norte', occidente: 'Occidente', antioquia: 'Antioquia', otra: 'Otra' };
 export const SIGLAS_INICIALES = ['AB', 'SZ', 'TM', 'AJ', 'LN', 'IB', 'LV', 'FV', 'AL', 'PL', 'QFC', 'CP', 'UB', 'PP', 'ER', 'MG', 'SC', 'HA', 'RQ', 'RF', 'FG', 'SANTANA', 'SB', 'ML', 'QA', 'QA2', 'MO', 'SNF', 'FL', 'FA', 'OL'];
 export const RECURSOS_INICIALES = [
-  ['yo', 'Yo (coordinador)', 'persona'], ['eq1', 'Equipo 1', 'equipo'], ['eq2', 'Equipo 2', 'equipo'], ['eq3', 'Equipo 3', 'equipo'], ['carro', 'Carro', 'vehiculo'],
+  ['yo', 'Cesar Ricaurte (coordinador)', 'persona'], ['eq1', 'Equipo 1', 'equipo'], ['eq2', 'Equipo 2', 'equipo'], ['eq3', 'Equipo 3', 'equipo'], ['carro', 'Carro', 'vehiculo'],
   ['esc-doble', 'Escalera doble', 'herramienta'], ['esc-tijera', 'Escalera tijera', 'herramienta'], ['esc-pesada', 'Escalera doble pesada', 'herramienta'], ['esc-3p', 'Escalera 3 pasos', 'herramienta'], ['esc-gris', 'Escalera doble gris', 'herramienta'],
   ['maleta1', 'Maleta de herramienta 1', 'herramienta'], ['maleta2', 'Maleta de herramienta 2', 'herramienta'], ['maleta3', 'Maleta de herramienta 3', 'herramienta'], ['andamio', 'Andamio (alquiler)', 'herramienta']
 ];
