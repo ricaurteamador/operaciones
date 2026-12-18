@@ -33,10 +33,11 @@ async function seguro(fn, okMsg) { try { await fn(); if (okMsg) toast(okMsg); } 
 const st = { vista: 'hoy', fecha: hoy(), modoDesp: 'dia', mes: mesStr(new Date()), proyecto: null, filtro: 'activos', tipoF: '', q: '', herr: true };
 function leerHash() {
   const [v, a] = (location.hash.replace('#', '') || '').split('/');
-  const permitidas = esAdmin() ? ['hoy', 'despacho', 'calendario', 'proyectos', 'proyecto', 'reporte', 'empresas', 'maletas', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'maletas', 'programacion'];
+  const permitidas = esAdmin() ? ['hoy', 'agenda', 'despacho', 'calendario', 'proyectos', 'proyecto', 'reporte', 'empresas', 'maletas', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'maletas', 'programacion'];
   st.vista = permitidas.includes(v) ? v : (esAdmin() ? 'hoy' : 'proyectos');
   if (st.vista === 'despacho' && a) st.fecha = a;
   if (st.vista === 'calendario' && a) st.mes = a;
+  if (st.vista === 'agenda') st.agDia = a || st.agDia || hoy();
   if (st.vista === 'proyecto') st.proyecto = a;
   if (st.vista === 'programacion') st.fechaProg = a || st.fechaProg || L.siguienteLaborable(hoy());
 }
@@ -68,6 +69,7 @@ function sincronizarAsignados() {
     const ops = [], dels = []; arr('proyectos').filter(p => p.estado === 'activo').forEach(p => { const c = opsCalendario(p); ops.push(...c.ops); dels.push(...c.borrar); });
     if (ops.length) lote(ops).catch(e => console.warn('calendario', e)); dels.forEach(a => borrar('actividades', a.id).catch(() => {}));
     [1, 2, 3].forEach(n => { const m = S.data.recursos.get('maleta' + n); if (m && !cfg('general').maletasPeq && !S.data.recursos.get('maleta' + n + '_1')) ops.push({ col: 'recursos', obj: { id: 'maleta' + n + '_1', nombre: 'Maleta de herramienta ' + n + '.1', tipo: 'herramienta', activo: true, de: 'maleta' + n, contenido: [] } }); });
+    { const yo = S.data.recursos.get('yo'); if (yo && /^Yo\b/.test(yo.nombre || '')) ops.push({ col: 'recursos', obj: { ...yo, nombre: 'Cesar Ricaurte (coordinador)' } }); }
     const ms = ops.filter(o => o.col === 'recursos'); if (!cfg('general').maletasPeq) actualizar('config', 'general', { maletasPeq: true }).catch(() => {}); if (ms.length) lote(ms).catch(e => console.warn('maletas', e));
   }
   const m = new Map();
@@ -86,15 +88,15 @@ function render() {
   if (fase === 'login') return vLogin();
   if (fase === 'noaut') return vNoAut();
   const tabs = esAdmin()
-    ? [['hoy', 'Hoy', 'sun'], ['despacho', 'En ejecución', 'grid'], ['calendario', 'Calendario', 'cal'], ['proyectos', 'Proyectos', 'box'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Empresas', 'pin'], ['maletas', 'Maletas', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['programacion', 'Programación', 'send'], ['ajustes', 'Ajustes', 'gear']]
+    ? [['hoy', 'Hoy', 'sun'], ['agenda', 'Agenda', 'cal'], ['proyectos', 'Proyectos', 'box'], ['calendario', 'Calendario Proyectos', 'cal'], ['programacion', 'Planeador', 'send'], ['despacho', 'En ejecución', 'grid'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Operación', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['ajustes', 'Ajustes', 'gear']]
     : [['proyectos', 'Mis proyectos', 'box'], ['maletas', 'Maletas', 'case'], ['programacion', 'Programación', 'send']];
   const pend = arr('bandeja').filter(b => b.estado === 'pendiente').length;
-  $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
+  $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') || (k === 'empresas' && esAdmin() && st.vista === 'maletas') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
   const nNov = esAdmin() ? novedadesSinVer().length : 0;
   $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
   $('#demo').hidden = S.modo !== 'demo';
   $('#fab').hidden = !esAdmin();
-  const V = { hoy: vHoy, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: vEmpresas, maletas: vMaletas, bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
+  const V = { hoy: vHoy, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
   const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
@@ -167,6 +169,7 @@ function vHoy() {
   <div class="cols">
     <section class="card"><h2>Tu día</h2>${mias.length ? `<div class="linea">${mias.map(itemLinea).join('')}</div>` : '<p class="vacio">No tienes actividades asignadas hoy.</p>'}
       <div class="pie"><a class="lnk" href="#despacho/${t}">Ver trabajos en ejecución →</a></div></section>
+    <section class="card mini-ag"><h2>Agenda <a class="lnk small" href="#agenda/${t}">Abrir →</a></h2>${calAgenda(t.slice(0, 7), t, true)}</section>
     <section class="card"><h2>Equipos y carro hoy</h2>${equipos.map(r => { const a = actsDia(t).filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}" data-on="editAct" data-arg="${x.id}">${x.inicio && !x.jornadaCompleta ? fmt12(x.inicio) + ' · ' : ''}${esc(x.titulo)}</span>`).join('') : '<span class="muted small">Libre</span>'}</div>`; }).join('') || '<p class="vacio">Sin equipos registrados.</p>'}
       <div class="pie"><a class="lnk" href="#programacion/${sig}">Programación de ${fechaCorta(sig)} →</a></div></section>
   </div>
@@ -223,6 +226,89 @@ function despSemana() {
 }
 
 /* ================= CALENDARIO ================= */
+/* ================= AGENDA (reuniones, visitas, pendientes) ================= */
+const esAgenda = a => a.tipo !== 'obra' && a.estado !== 'cancelada';
+function calAgenda(mes, sel, mini) {
+  const [y, m] = mes.split('-').map(Number), first = new Date(y, m - 1, 1), off = (first.getDay() + 6) % 7;
+  const weeks = Math.ceil((off + new Date(y, m, 0).getDate()) / 7), start = addDays(first, -off);
+  let h = `<div class="cal ${mini ? 'cal-mini' : 'cal-ag'}"><div class="cab">${['L', 'M', 'X', 'J', 'V', 'S', 'D'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">`;
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(start, i), f = ymd(d), acts = actsDia(f).filter(esAgenda), fest = L.esFestivo(f);
+    h += `<div class="dia${d.getMonth() !== m - 1 ? ' fuera' : ''}${f === hoy() ? ' hoy' : ''}${f === sel ? ' sel' : ''}${fest || d.getDay() === 0 ? ' libre' : ''}" data-on="irAg" data-arg="${f}"><div class="num">${d.getDate()}</div>`
+      + (mini ? (acts.length ? `<i class="pt">${acts.length}</i>` : '') : acts.slice(0, 3).map(a => `<div class="ag-chip t-${a.tipo}${a.estado === 'provisional' ? ' prov' : ''}${a.estado === 'hecha' ? ' hecha' : ''}">${a.jornadaCompleta ? '' : fmt12(a.inicio).replace(/:00| /g, '') + ' '}${esc(a.titulo)}</div>`).join('') + (acts.length > 3 ? `<div class="mini">+${acts.length - 3} más</div>` : ''))
+      + '</div>';
+  }
+  return h + '</div></div>';
+}
+function vAgenda() {
+  const f = st.agDia || hoy(), d = parseD(f), lista = actsDia(f).filter(esAgenda);
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente');
+  return `<div class="barra"><div class="grupo"><button class="btn" data-on="agNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="agNav" data-arg="0">Hoy</button><button class="btn" data-on="agNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">Agenda · ${MESES[d.getMonth()]} ${d.getFullYear()}</h1><span class="sp"></span><button class="btn p" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar</button></div>
+  <div class="ag-wrap">${calAgenda(f.slice(0, 7), f)}
+  <div><section class="card"><h2>${fechaLarga(f)}</h2>${lista.length ? `<div class="linea">${lista.map(itemLinea).join('')}</div>` : '<p class="vacio">Nada agendado este día.</p>'}<div class="pie"><button class="btn s" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar en este día</button></div></section>
+  ${pend.length ? `<section class="card"><h2>Pendientes <span class="tag">${pend.length}</span></h2>${pend.slice(0, 6).map(b => `<div class="small">• ${esc(b.texto || b.titulo || '')}</div>`).join('')}<div class="pie"><a class="lnk" href="#bandeja">Ver bandeja →</a></div></section>` : ''}</div></div>
+  <p class="small muted">La Agenda reúne reuniones, visitas, entregas, pendientes y demás labores. Los días de ejecución de proyectos van en Calendario Proyectos.</p>`;
+}
+/* ================= NOVEDADES DE PERSONAL ================= */
+const AUS_T = { incapacidad: 'Incapacidad', vacaciones: 'Vacaciones', permiso: 'Permiso', otro: 'Otra asignación' };
+const ausencias = () => cfg('personal').lista || [];
+const ausente = (email, f) => ausencias().find(x => x.email === email && x.desde <= f && f <= x.hasta);
+const ausHoy = () => ausencias().filter(x => x.desde <= hoy() && hoy() <= x.hasta);
+const conAusencia = a => (a.personas || []).filter(e => ausente(e, a.fecha)).map(persona);
+const eqCorto = a => { const e = (a.recursos || []).find(r => recTipo(r) === 'equipo'); return e ? 'E' + (numNombre(recNombre(e)) ?? '') : (a.personas || []).length ? (a.personas || []).length + ' pers.' : 'sin equipo'; };
+const resumenEq = a => [...(a.recursos || []).map(recNombre), ...(a.personas || []).map(persona)].join(', ') || 'sin equipo';
+function verNovPer() {
+  const l = ausencias().filter(x => x.hasta >= ymd(addDays(new Date(), -30))).sort((a, b) => a.desde.localeCompare(b.desde));
+  openModal(`<h2>Novedades de personal</h2><p class="small muted">Incapacidades, vacaciones, permisos u otra asignación. La persona aparece marcada en esos días y el planeador avisa qué proyectos quedan afectados.</p>
+  ${l.length ? `<div class="tabla-scroll"><table class="tabla-s"><tr><th>Persona</th><th>Novedad</th><th>Desde</th><th>Hasta</th><th></th></tr>${l.map(x => `<tr><td>${esc(persona(x.email))}</td><td>${esc(AUS_T[x.tipo] || x.tipo)}${x.nota ? `<div class="small muted">${esc(x.nota)}</div>` : ''}</td><td>${fechaCorta(x.desde)}</td><td>${fechaCorta(x.hasta)}</td><td><button class="btn s d" data-on="borrarNovPer" data-arg="${x.id}">Quitar</button></td></tr>`).join('')}</table></div>` : '<p class="vacio">Sin novedades registradas.</p>'}
+  <h3>Registrar novedad</h3><div class="f2"><div><label for="np_p">Persona</label><select id="np_p">${usuarios().map(u => `<option value="${esc(u.id)}">${esc(u.nombre || u.id)}</option>`).join('')}</select></div><div><label for="np_t">Tipo</label><select id="np_t">${Object.entries(AUS_T).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div></div>
+  <div class="f2"><div><label for="np_d">Desde</label><input type="date" id="np_d" value="${hoy()}"></div><div><label for="np_h">Hasta</label><input type="date" id="np_h" value="${hoy()}"></div></div>
+  <label for="np_n">Nota</label><input id="np_n" placeholder="Opcional">
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button><button class="btn p" data-on="guardarNovPer">Registrar</button></div>`, true);
+}
+async function guardarNovPer() {
+  const x = { id: uid('au'), email: $('#np_p').value, tipo: $('#np_t').value, desde: $('#np_d').value, hasta: $('#np_h').value, nota: $('#np_n').value.trim() };
+  if (!x.email || !x.desde || !x.hasta) return toast('Completa persona y fechas', 'mal');
+  if (x.hasta < x.desde) return toast('La fecha final es anterior a la inicial', 'mal');
+  const af = arr('actividades').filter(a => a.estado !== 'cancelada' && a.fecha >= x.desde && a.fecha <= x.hasta && (a.personas || []).includes(x.email));
+  await seguro(() => guardar('config', { id: 'personal', lista: [...ausencias(), x] }), af.length ? `Registrada. Afecta ${af.length} día(s) programado(s): revísalos en el Planeador.` : 'Novedad registrada');
+  verNovPer();
+}
+async function borrarNovPer(id) { await seguro(() => guardar('config', { id: 'personal', lista: ausencias().filter(x => x.id !== id) }), 'Novedad quitada'); verNovPer(); }
+/* ================= PLANEADOR SEMANAL ================= */
+function planSemana(f) {
+  const d0 = parseD(f), lun = addDays(d0, -((d0.getDay() + 6) % 7)), dias = [0, 1, 2, 3, 4, 5].map(k => ymd(addDays(lun, k)));
+  const obras = arr('actividades').filter(a => a.tipo === 'obra' && a.estado !== 'cancelada' && a.proyectoId && dias.includes(a.fecha));
+  const pids = [...new Set(obras.map(a => a.proyectoId))].filter(proy).sort((a, b) => proy(a).codigo.localeCompare(proy(b).codigo));
+  const sin = obras.filter(sinEquipo).length, nov = obras.filter(a => conAusencia(a).length).length;
+  const eqs = recursos().filter(r => r.tipo === 'equipo'), libres = dias.map(x => L.esLaborable(x) ? eqs.filter(e => !actsDia(x).some(a => (a.recursos || []).includes(e.id))).length : null);
+  return `<section class="card plan"><h2>Planeador semanal <span class="small muted">${fechaCorta(dias[0])} – ${fechaCorta(dias[5])}</span></h2>
+  <div class="plan-res">${sin ? `<span class="tag warn">${sin} día(s) sin equipo</span>` : '<span class="tag ok">Todos los días con equipo</span>'}${nov ? `<span class="tag mal">${nov} día(s) con novedad de personal</span>` : ''}<button class="btn s" data-on="verNovPer">Novedades de personal</button></div>
+  ${pids.length ? `<div class="tabla-scroll"><table class="tabla-s plan-t"><tr><th>Proyecto</th>${dias.map(x => `<th class="${x === f ? 'on' : ''}"><a href="#programacion/${x}">${fechaCorta(x)}</a></th>`).join('')}</tr>
+  ${pids.map(pid => { const p = proy(pid); return `<tr><td><a class="lnk" href="#proyecto/${pid}"><b>${esc(p.codigo)}</b></a><div class="small muted">${esc(cliNombre(p.sigla))}</div></td>${dias.map(x => { const a = obras.find(o => o.proyectoId === pid && o.fecha === x); if (!a) return '<td></td>'; const nv = conAusencia(a); return `<td><button class="pc${sinEquipo(a) ? ' sin-eq' : ''}${nv.length ? ' nov' : ''}" data-on="editEquipo" data-arg="${a.id}" title="${esc(resumenEq(a))}${nv.length ? ' · Novedad: ' + esc(nv.join(', ')) : ''}">${sinEquipo(a) ? 'Asignar' : esc(eqCorto(a))}${(a.personas || []).length ? `<small>${(a.personas || []).length} pers.</small>` : ''}</button></td>`; }).join('')}</tr>`; }).join('')}
+  <tr class="libres"><td class="small muted">Equipos libres</td>${libres.map(n => `<td class="small muted">${n == null ? '—' : n}</td>`).join('')}</tr></table></div>` : '<p class="vacio">No hay días de proyecto esta semana. Pon fecha de inicio y días en cada proyecto.</p>'}
+  <p class="small muted">Proceso: 1) cada proyecto con fecha y días reserva su bloque · 2) aquí asignas el equipo (usa "aplicar a los días siguientes" para todo el proyecto) · 3) las novedades de personal se marcan solas · 4) revisa el día y publica.</p></section>`;
+}
+/* ================= PRODUCTIVIDAD ================= */
+function tablaProductividad() {
+  const desde = ymd(addDays(new Date(), -30)), t = hoy(), cz = clientes();
+  const rows = usuarios().filter(u => u.rol !== 'admin').map(u => {
+    const acts = arr('actividades').filter(a => a.estado !== 'cancelada' && a.fecha >= desde && a.fecha <= t && (a.personas || []).includes(u.id)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const dias = new Set(acts.map(a => a.fecha)).size, emps = new Set(acts.map(a => a.clienteSigla).filter(Boolean)), zonas = new Set([...emps].map(sg => (cz[sg] || {}).zona).filter(Boolean));
+    let movs = 0; acts.forEach((a, i) => { if (i && a.clienteSigla && acts[i - 1].clienteSigla && a.clienteSigla !== acts[i - 1].clienteSigla) movs++; });
+    const fin = arr('proyectos').filter(p => p.estado === 'finalizado' && (p.asignados || []).includes(u.id));
+    const aTiempo = fin.filter(p => !p.diasEstimados || !p.fechaInicio || !p.fechaFin || L.diasLaborablesEntre(p.fechaInicio, p.fechaFin) <= p.diasEstimados).length;
+    const regs = arr('proyectos').reduce((n, p) => n + (p.bitacora || []).filter(b => b.por === u.id && (b.fecha || b.ts || '') >= desde).length, 0);
+    const aus = ausencias().filter(x => x.email === u.id && x.hasta >= desde).length;
+    return { u, dias, emps: emps.size, zonas: zonas.size, movs, fin: fin.length, cumpl: fin.length ? Math.round(aTiempo * 100 / fin.length) : null, regs, aus };
+  }).sort((a, b) => b.dias - a.dias);
+  if (!rows.length) return '';
+  return `<section class="card"><h2>Productividad del personal <span class="small muted">últimos 30 días</span></h2><div class="tabla-scroll"><table class="tabla-s"><tr><th>Persona</th><th class="n">Días en campo</th><th class="n">Empresas</th><th class="n">Zonas</th><th class="n">Traslados</th><th class="n">Registros de campo</th><th class="n">Proyectos finalizados</th><th class="n">A tiempo</th><th class="n">Novedades</th></tr>
+  ${rows.map(r => `<tr><td><b>${esc(r.u.nombre || r.u.id)}</b></td><td class="n">${r.dias}</td><td class="n">${r.emps}</td><td class="n">${r.zonas}</td><td class="n">${r.movs}</td><td class="n">${r.regs}</td><td class="n">${r.fin}</td><td class="n">${r.cumpl == null ? '—' : r.cumpl + '%'}</td><td class="n">${r.aus}</td></tr>`).join('')}</table></div>
+  <p class="small muted">Días en campo = días con trabajo asignado. Traslados = cambios de empresa entre un trabajo y el siguiente. A tiempo = proyectos finalizados dentro de los días estimados. Registros de campo = información y fotos que reportó.</p></section>`;
+}
+function subOp(k) { return `<div class="barra"><h1 class="tit-v">Operación</h1><div class="seg sub-op"><a class="${k === 'empresas' ? 'on' : ''}" href="#empresas">Empresas</a><a class="${k === 'maletas' ? 'on' : ''}" href="#maletas">Maletas</a></div></div><div class="op">${k === 'empresas' ? vEmpresas() : vMaletas()}</div>`; }
+
 function vCalendario() {
   const [y, m] = st.mes.split('-').map(Number), first = new Date(y, m - 1, 1);
   const start = L.addDays(first, -((first.getDay() + 6) % 7)), weeks = Math.ceil((((first.getDay() + 6) % 7) + new Date(y, m, 0).getDate()) / 7);
@@ -234,12 +320,12 @@ function vCalendario() {
     cells += `<div class="dia${d.getMonth() !== m - 1 ? ' fuera' : ''}${f === hoy() ? ' hoy' : ''}${fest || d.getDay() === 0 ? ' libre' : ''}" data-on="irDia" data-arg="${f}">
       <div class="num">${d.getDate()}</div>${fest ? `<div class="fest">${esc(fest)}</div>` : ''}
       <div class="eqs">${!L.esLaborable(f) ? '' : eqs.map((e, k) => { const a = acts.find(x => (x.recursos || []).includes(e.id)); return `<span class="eqd${a ? ' ocu' : ''}" title="${esc(e.nombre)}${a ? ': ' + esc(a.titulo) : ': libre'}">${'E' + (numNombre(e.nombre) ?? (k + 1))}</span>`; }).join('')}</div>
-      ${(() => { const ob = acts.filter(a => a.tipo === 'obra' && a.estado !== 'provisional'); return ob.slice(0, 3).map(a => { const pp = a.proyectoId && proy(a.proyectoId); return `<div class="blq${sinEquipo(a) ? ' sin-eq' : ''}" title="${esc(a.titulo)}${sinEquipo(a) ? ' · sin equipo' : ''}">${esc(pp ? pp.codigo : a.titulo)}</div>`; }).join('') + (ob.length > 3 ? `<div class="mini">+${ob.length - 3} más</div>` : ''); })()}
-      ${yo ? `<div class="mini">Tú: ${yo}</div>` : ''}${prov ? `<div class="mini prov">${prov} por confirmar</div>` : ''}</div>`;
+      ${(() => { const ob = acts.filter(a => a.tipo === 'obra' && a.estado !== 'provisional'); return ob.slice(0, 3).map(a => { const pp = a.proyectoId && proy(a.proyectoId); const nv = conAusencia(a); return `<div class="blq${sinEquipo(a) ? ' sin-eq' : ''}${nv.length ? ' nov' : ''}" data-on="editEquipo" data-arg="${a.id}" title="${esc(a.titulo)} · ${esc(resumenEq(a))}${nv.length ? ' · Novedad: ' + esc(nv.join(', ')) : ''}">${esc(pp ? pp.codigo : a.titulo)}<small>${esc(eqCorto(a))}</small></div>`; }).join('') + (ob.length > 3 ? `<div class="mini">+${ob.length - 3} más</div>` : ''); })()}
+      </div>`;
   }
-  return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">${MESES[m - 1]} ${y}</h1></div>
+  return `<div class="barra"><div class="grupo"><button class="btn" data-on="mesNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="mesNav" data-arg="0">Hoy</button><button class="btn" data-on="mesNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">Calendario Proyectos · ${MESES[m - 1]} ${y}</h1><span class="sp"></span><button class="btn" data-on="verNovPer">Novedades de personal${ausHoy().length ? ` <b class="badge">${ausHoy().length}</b>` : ''}</button></div>
   <div class="cal"><div class="cab">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(x => `<div>${x}</div>`).join('')}</div><div class="cuerpo">${cells}</div></div>
-  <p class="muted small">Bloques = días de cada proyecto (en amarillo, aún sin equipo; se asigna en Programación). E1, E2… en azul = equipo ocupado ese día. Toca un día para ver lo que está en ejecución.</p>`;
+  <p class="muted small">Cada bloque es un día de proyecto con su equipo. Amarillo = sin equipo · Rojo = alguien asignado tiene incapacidad, vacaciones o permiso. Toca un bloque para cambiar el equipo o el personal de ese día (o de los días siguientes). E1, E2… en azul = equipo ocupado.</p>`;
 }
 
 /* ================= FORMULARIO DE ACTIVIDAD ================= */
@@ -273,7 +359,7 @@ function chkRecursos(sel, pref, soloTipos) {
   for (const r of recursos().filter(r => !soloTipos || soloTipos.includes(r.tipo))) { if (r.tipo !== g) { if (g) h += '</div>'; g = r.tipo; h += `<div class="chks"><div class="chks-t">${L.TIPO_RECURSO[g]}</div>`; } h += `<label class="chk"><input type="checkbox" name="${pref}" value="${r.id}"${s.has(r.id) ? ' checked' : ''}> ${esc(r.nombre)}</label>`; }
   return h + (g ? '</div>' : '');
 }
-function chkPersonas(sel, pref) { const s = new Set(sel || []); const us = usuarios(); return us.length ? `<div class="chks">${us.map(u => `<label class="chk"><input type="checkbox" name="${pref}" value="${esc(u.id)}"${s.has(u.id) ? ' checked' : ''}> ${esc(u.nombre || u.id)}${u.rol === 'lider' ? ' <small>(líder)</small>' : ''}</label>`).join('')}</div>` : '<p class="small muted">Registra a tu equipo en Ajustes → Usuarios para asignar personas.</p>'; }
+function chkPersonas(sel, pref, fecha, sinYo) { const s = new Set(sel || []); const us = usuarios().filter(u => !(sinYo && u.id === S.email)); return us.length ? `<div class="chks">${us.map(u => { const au = fecha && ausente(u.id, fecha); return `<label class="chk${au ? ' aus' : ''}"><input type="checkbox" name="${pref}" value="${esc(u.id)}"${s.has(u.id) ? ' checked' : ''}> ${esc(u.nombre || u.id)}${u.rol === 'lider' ? ' <small>(líder)</small>' : ''}${au ? ` <small>(${esc(AUS_T[au.tipo] || au.tipo)})</small>` : ''}</label>`; }).join('')}</div>` : '<p class="small muted">Registra a tu equipo en Ajustes → Usuarios para asignar personas.</p>'; }
 const marcados = n => [...document.querySelectorAll(`input[name="${n}"]:checked`)].map(i => i.value);
 
 let actCtx = {};
@@ -292,8 +378,10 @@ function editAct(id, pre) {
   <div class="f2"><div><label for="fa_cli">Cliente</label>${selClientes(a.clienteSigla, 'fa_cli')}</div><div><label for="fa_proy">Proyecto</label>${selProyectos(a.proyectoId, 'fa_proy').replace('</select>', '<option value="__nuevo">＋ Crear proyecto nuevo…</option></select>')}</div></div>
   <div id="fa_np" class="card" hidden><b>Nuevo proyecto</b><div class="f3"><div><label for="fa_nps">Sigla</label><input id="fa_nps" list="siglas2" style="text-transform:uppercase" placeholder="QFC"><datalist id="siglas2">${Object.keys(clientes()).sort().map(s => `<option value="${esc(s)}">`).join('')}</datalist></div><div><label for="fa_npn">Número</label><input id="fa_npn" inputmode="numeric" placeholder="124"></div><div><label for="fa_npt">Tipo</label><select id="fa_npt">${L.TIPOS_PROYECTO.map(t => `<option>${esc(t)}</option>`).join('')}</select></div></div><label for="fa_npd">Descripción</label><input id="fa_npd" placeholder="Qué se va a hacer"><p class="small muted">Se crea con el checklist y las etapas del modelo de su tipo, y queda ligado a esta actividad.</p></div>
   <label for="fa_lugar">Lugar / dirección</label><input id="fa_lugar" value="${esc(a.lugar || '')}" placeholder="Dirección o sede del cliente">
-  <label>Recursos que ocupa (se bloquean en ese horario)</label>${chkRecursos(a.recursos, 'fa_rec')}
-  <label>Personas asignadas</label>${chkPersonas(a.personas, 'fa_per')}
+  <div class="asig"><div class="asig-t">Asignación <small>(se bloquea en ese horario)</small></div>
+    <div class="asig-g"><b>Equipo de trabajo</b>${chkRecursos(a.recursos, 'fa_rec', ['equipo'])}</div>
+    <div class="asig-g"><b>Personal</b><div class="chks">${chkRecursos(a.recursos, 'fa_rec', ['persona']).replace(/<div class="chks-t">[^<]*<\/div>|<\/?div[^>]*>/g, '')}${chkPersonas(a.personas, 'fa_per', a.fecha, true).replace(/^<div class="chks">|<\/div>$/g, '')}</div></div>
+    <div class="asig-g"><b>Vehículo y herramientas</b>${chkRecursos(a.recursos, 'fa_rec', ['vehiculo', 'herramienta'])}</div></div>
   <label for="fa_ins">Instrucciones para el equipo <small>(se ven en la programación pública)</small></label><textarea id="fa_ins" rows="2">${esc(a.instrucciones || '')}</textarea>
   <label for="fa_not">Notas internas <small>(solo administradores)</small></label><textarea id="fa_not" rows="2">${esc(a.notas || '')}</textarea>
   <div id="fa_rev"></div>
@@ -435,11 +523,11 @@ function vProyectos() {
   if (st.q) { const q = st.q.toLowerCase(); ps = ps.filter(p => (p.codigo + ' ' + p.descripcion + ' ' + p.tipo + ' ' + cliNombre(p.sigla)).toLowerCase().includes(q)); }
   ps.sort((a, b) => (atraso(b) ? 1 : 0) - (atraso(a) ? 1 : 0) || (a.fechaInicio || '9').localeCompare(b.fechaInicio || '9'));
   return `<div class="barra"><h1 class="tit-v">Proyectos</h1><span class="sp"></span>${esAdmin() ? `<button class="btn p" data-on="nuevoProy">${icon('plus')} Nuevo proyecto</button>` : ''}</div>
-  <div class="barra filtros"><div class="seg">${[['activos', 'Activos'], ['cerrados', 'Cerrados'], ['todos', 'Todos']].map(([k, v]) => `<button class="${st.filtro === k ? 'on' : ''}" data-on="filtroP" data-arg="${k}">${v}</button>`).join('')}</div>
+  <div class="barra filtros"><div class="seg">${[['activos', 'Activos'], ['cerrados', 'Finalizados'], ['todos', 'Todos']].map(([k, v]) => `<button class="${st.filtro === k ? 'on' : ''}" data-on="filtroP" data-arg="${k}">${v}</button>`).join('')}</div>
   <select data-change="tipoF" aria-label="Tipo"><option value="">Todos los tipos</option>${L.TIPOS_PROYECTO.map(t => `<option${st.tipoF === t ? ' selected' : ''}>${t}</option>`).join('')}</select>
   <input type="search" placeholder="Buscar código, cliente…" value="${esc(st.q)}" data-input="buscarP" aria-label="Buscar"></div>
   <div class="grid-p">${ps.map(p => { const av = avance(p), at = atraso(p), dias = p.fechaInicio && p.fechaInicio <= hoy() ? L.diasLaborablesEntre(p.fechaInicio, hoy()) : 0; return `<a class="card proy${at ? ' atrasado' : ''}" href="#proyecto/${p.id}">
-    <div class="p-top"><span class="codigo">${esc(p.codigo)}</span><span class="tag">${esc(p.tipo)}</span>${(S.data.clientes.get(p.sigla) || {}).grupo === 'GHT' ? '<span class="tag ght">GHT</span>' : ''}</div>
+    <div class="p-top"><span class="codigo">${esc(p.codigo)}</span>${p.estado === 'finalizado' ? `<span class="tag ok">Finalizado${p.fechaFin ? ' ' + fechaCorta(p.fechaFin) : ''}</span>` : ''}<span class="tag">${esc(p.tipo)}</span>${(S.data.clientes.get(p.sigla) || {}).grupo === 'GHT' ? '<span class="tag ght">GHT</span>' : ''}</div>
     <div class="p-desc">${esc(p.descripcion || cliNombre(p.sigla))}</div>
     <div class="meta">${esc(cliNombre(p.sigla))}${p.lugar ? ' · ' + esc(p.lugar) : ''}</div>
     <div class="barra-av"><i style="width:${av}%"></i></div>
@@ -558,7 +646,7 @@ function editEquipo(aid) {
   const restantes = p ? arr('actividades').filter(x => x.proyectoId === p.id && x.tipo === 'obra' && x.fecha > a.fecha && x.estado !== 'cancelada').length : 0;
   openModal(`<h2>Equipo de trabajo · ${esc(p ? p.codigo : a.titulo)}</h2><p class="small muted">${fechaLarga(a.fecha)} · ${a.jornadaCompleta ? 'Jornada completa' : fmt12(a.inicio) + ' – ' + fmt12(a.fin)}${p ? ' · ' + esc(cliNombre(p.sigla)) : ''}</p>
   <label for="ee_eq">Equipo</label><select id="ee_eq"><option value="">— Sin equipo —</option>${eqs.map(e => `<option value="${e.id}"${e.id === eqAct ? ' selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>
-  <label>Personal</label>${chkPersonas(a.personas, 'ee_per')}
+  <label>Personal</label>${chkPersonas(a.personas, 'ee_per', a.fecha)}
   <label>Herramientas y carro</label>${chkRecursos((a.recursos || []).filter(r => recTipo(r) !== 'equipo'), 'ee_rec', ['vehiculo', 'herramienta'])}
   <label for="ee_ins">Instrucciones para el equipo <small>(se ven en la programación)</small></label><textarea id="ee_ins" rows="2">${esc(a.instrucciones || '')}</textarea>
   ${restantes ? `<label class="chk"><input type="checkbox" id="ee_todos"> Aplicar también a los ${restantes} día(s) siguientes del proyecto</label>` : ''}
@@ -849,6 +937,7 @@ function vProgramacion() {
   ${adm ? `<div class="card pub"><div>${pub ? `<span class="tag ${cambios ? 'warn' : 'ok'}">${cambios ? 'Hay cambios sin publicar' : 'Publicada'}</span> <span class="small muted">${new Date(pub.publicado).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })}</span>` : '<span class="tag warn">Sin publicar</span> <span class="small muted">Meta: 3:00 pm del día anterior</span>'}</div>
     <div class="fila-btn"><button class="btn p" data-on="publicarDia" data-arg="${f}">${pub ? 'Actualizar publicación' : 'Publicar'}</button>${link ? `<button class="btn" data-on="copiarLink">${icon('copy')} Copiar link</button><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensajeWA(f, items, link))}">${icon('wa')} Enviar por WhatsApp</a>` : ''}</div>
     ${link ? `<div class="small muted">Link para el equipo (no necesita cuenta): <span class="mono">${esc(link)}</span></div>` : ''}</div>` : ''}
+  ${adm ? planSemana(f) : ''}
   ${(() => { const sin = actsDia(f).filter(a => a.tipo === 'obra' && a.estado !== 'provisional' && sinEquipo(a)); return adm && sin.length ? `<section class="card sin-asignar"><h2>Falta asignar equipo <span class="tag warn">${sin.length}</span></h2><p class="small muted">Estos proyectos tienen este día reservado. Asigna el equipo y el personal antes de publicar.</p>${sin.map(a => { const pp = a.proyectoId && proy(a.proyectoId); return `<div class="item-r"><div><span class="codigo">${esc(pp ? pp.codigo : '')}</span> ${esc(pp ? (pp.descripcion || pp.tipo) : a.titulo)}<div class="small muted">${pp ? esc(cliNombre(pp.sigla)) : ''}${a.lugar ? ' · ' + esc(a.lugar) : ''}</div></div><button class="btn s p" data-on="editEquipo" data-arg="${a.id}">Asignar equipo</button></div>`; }).join('')}</section>` : ''; })()}
   ${items.length ? `<div class="grid-p">${items.map(cardProg).join('')}</div>` : '<p class="vacio">No hay actividades con equipo asignado para este día.</p>'}`;
 }
@@ -1020,6 +1109,7 @@ function vReporte() {
       <td class="small">${esc(etapaActual(p))}</td><td class="n">${d}${p.diasEstimados ? ' / ' + p.diasEstimados : ''}</td><td class="small">${asignadosProy(p).map(esc).join(', ') || '<span class="muted">—</span>'}</td><td>${estado(p)}${atraso(p) ? `<div class="small muted">${esc(atraso(p))}</div>` : ''}</td></tr>`; }).join('')}</table></div>` : '<p class="vacio">No hay proyectos activos.</p>'}</section>
   <section class="card"><h2>Personal</h2>${gente.length ? `<div class="tabla-scroll"><table class="tabla-s"><tr><th>Persona</th><th class="n">Proyectos activos</th><th class="n">Ítems completados</th><th class="n">Registros de campo</th><th>Última actividad</th></tr>
     ${gente.map(x => `<tr><td><b>${esc(x.u.nombre || x.u.id)}</b><div class="small muted">${esc(L.ROLES[x.u.rol] || '')}</div></td><td class="n">${x.mis.length}<div class="small muted">${x.mis.map(p => esc(p.codigo)).join(', ')}</div></td><td class="n">${x.ck}</td><td class="n">${x.regs}</td><td class="small">${x.ult ? esc(x.ult.texto.slice(0, 60)) + ' · ' + tiempoRel(x.ult.ts) : '<span class="muted">—</span>'}</td></tr>`).join('')}</table></div>` : '<p class="vacio">Sin personal registrado.</p>'}</section>
+  ${tablaProductividad()}
   <p class="small muted">Avance general = promedio entre el checklist y las etapas. Atrasado = pasó la fecha pactada o los días estimados sin terminar la ejecución.</p>`;
 }
 
@@ -1130,6 +1220,7 @@ const H = {
   celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
   despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
   despModo: m => { st.modoDesp = m; render(); },
+  irAg: f => ir('agenda/' + f), verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
   irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
   mesNav: n => { const [y, m] = st.mes.split('-').map(Number); st.mes = n === '0' ? mesStr(new Date()) : mesStr(new Date(y, m - 1 + Number(n), 1)); ir('calendario/' + st.mes); },
   programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
