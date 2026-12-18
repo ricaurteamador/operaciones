@@ -67,6 +67,7 @@ function sincronizarAsignados() {
   if (!esAdmin() || !S.listo) return;
   if (!calHecho && S.data.actividades.size + S.data.proyectos.size > 0) { calHecho = true; // una vez por sesión: proyectos con días que aún no tienen bloque
     const ops = [], dels = []; arr('proyectos').filter(p => p.estado === 'activo').forEach(p => { const c = opsCalendario(p); ops.push(...c.ops); dels.push(...c.borrar); });
+    arr('actividades').filter(a => a.auto && a.tipo === 'obra' && sinEquipo(a) && arr('actividades').some(o => o.id !== a.id && !o.auto && o.estado !== 'cancelada' && o.proyectoId === a.proyectoId && o.fecha === a.fecha)).forEach(a => { if (!dels.includes(a)) dels.push(a); });
     if (ops.length) lote(ops).catch(e => console.warn('calendario', e)); dels.forEach(a => borrar('actividades', a.id).catch(() => {}));
     [1, 2, 3].forEach(n => { const m = S.data.recursos.get('maleta' + n); if (m && !cfg('general').maletasPeq && !S.data.recursos.get('maleta' + n + '_1')) ops.push({ col: 'recursos', obj: { id: 'maleta' + n + '_1', nombre: 'Maleta de herramienta ' + n + '.1', tipo: 'herramienta', activo: true, de: 'maleta' + n, contenido: [] } }); });
     { const yo = S.data.recursos.get('yo'); if (yo && /^Yo\b/.test(yo.nombre || '')) ops.push({ col: 'recursos', obj: { ...yo, nombre: 'Cesar Ricaurte (coordinador)' } }); }
@@ -278,7 +279,7 @@ async function borrarNovPer(id) { await seguro(() => guardar('config', { id: 'pe
 /* ================= PLANEADOR SEMANAL ================= */
 function planSemana(f) {
   const d0 = parseD(f), lun = addDays(d0, -((d0.getDay() + 6) % 7)), dias = [0, 1, 2, 3, 4, 5].map(k => ymd(addDays(lun, k)));
-  const obras = arr('actividades').filter(a => a.tipo === 'obra' && a.estado !== 'cancelada' && a.proyectoId && dias.includes(a.fecha));
+  const todas = arr('actividades').filter(a => a.estado !== 'cancelada' && a.proyectoId && dias.includes(a.fecha)), obras = todas.filter(a => !(a.auto && todas.some(o => o !== a && !o.auto && o.proyectoId === a.proyectoId && o.fecha === a.fecha)));
   const pids = [...new Set(obras.map(a => a.proyectoId))].filter(proy).sort((a, b) => proy(a).codigo.localeCompare(proy(b).codigo));
   const sin = obras.filter(sinEquipo).length, nov = obras.filter(a => conAusencia(a).length).length;
   const eqs = recursos().filter(r => r.tipo === 'equipo'), libres = dias.map(x => L.esLaborable(x) ? eqs.filter(e => !actsDia(x).some(a => (a.recursos || []).includes(e.id))).length : null);
@@ -626,9 +627,9 @@ function diasProyecto(p) {
   return out;
 }
 function opsCalendario(p) {
-  const t = hoy(), dias = diasProyecto(p).filter(f => f >= t), ya = arr('actividades').filter(a => a.proyectoId === p.id && a.tipo === 'obra' && a.estado !== 'cancelada');
+  const t = hoy(), dias = diasProyecto(p).filter(f => f >= t), ya = arr('actividades').filter(a => a.proyectoId === p.id && a.estado !== 'cancelada');
   const nuevos = dias.filter(f => !ya.some(a => a.fecha === f)).map(f => { const j = L.jornada(f); return { col: 'actividades', obj: { id: uid('act'), tipo: 'obra', estado: 'confirmada', auto: true, titulo: p.codigo + ' · ' + (p.descripcion || p.tipo), fecha: f, inicio: j[0], fin: j[1], jornadaCompleta: true, recursos: [], personas: [], proyectoId: p.id, clienteSigla: p.sigla, lugar: p.lugar || '', instrucciones: '', creado: new Date().toISOString(), creadoPor: S.email } }; });
-  const borrar = ya.filter(a => a.fecha >= t && !dias.includes(a.fecha) && (a.auto || p.estado === 'cancelado'));
+  const borrar = ya.filter(a => a.tipo === 'obra' && a.fecha >= t && ((!dias.includes(a.fecha) && (a.auto || p.estado === 'cancelado')) || (a.auto && sinEquipo(a) && ya.some(o => o !== a && !o.auto && o.fecha === a.fecha))));
   const resumen = [nuevos.length ? `${nuevos.length} día(s) reservados en el calendario` : '', borrar.length ? `${borrar.length} día(s) liberados` : ''].filter(Boolean).join(' · ');
   return { ops: nuevos, borrar, resumen };
 }
