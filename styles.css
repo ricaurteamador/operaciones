@@ -264,3 +264,6 @@ a.marca{color:inherit;text-decoration:none}.top .entrar-app{margin-left:auto;ali
 .card.oscura{background:#17181c;color:#fff;border-color:#17181c}.card.oscura h2{color:#9aa0ff}.eq-g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:13px}.eq-g span{display:block;color:#c9cbe0}.eq-g em{color:#ffb44d;font-style:normal}
 .tarea label{margin:0;text-transform:none;letter-spacing:0;font-weight:400;color:inherit;font-family:inherit}.tarea label span{flex:1}
 .tarea label input{margin:1px 0 0!important;flex-shrink:0;display:inline-block}
+.sugs{border:1px solid #c5c9f2;background:#f7f8fe;border-radius:10px;padding:10px 12px;margin:12px 0}.sugs-h{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:4px}
+.sug{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid #e4e6f5;font-size:14px}.sug>div:first-child{flex:1 1 320px}
+.sug-t{display:inline-block;font:600 10.5px var(--mono,monospace);letter-spacing:.06em;border-radius:4px;padding:1px 6px;margin-right:8px;background:#eef0fb;color:#1d2380}.sug-t.mal{background:#fdecea;color:#a11}.sug-t.ok{background:#e3f6ea;color:#1f6b3b}
