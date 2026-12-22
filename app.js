@@ -56,7 +56,7 @@ let fase = 'cargando';
 iniciar(col => { if (fase === 'app') { programarRender(); if (['actividades', 'proyectos', 'lote'].includes(col)) programarSync(); if (col === 'eventos') avisarNuevos(); } }, ev => {
   fase = ev === 'entrada' ? 'app' : ev === 'no-autorizado' ? 'noaut' : 'login';
   leerHash(); render();
-  if (fase === 'app') registrarEntrada();
+  if (fase === 'app') { registrarEntrada(); iniciarRelojJor(); }
 }).catch(e => { console.error(e); fase = 'error'; render(); });
 let rT = null; function programarRender() { clearTimeout(rT); rT = setTimeout(render, 60); }
 /* Acceso por asignación: cada proyecto guarda en "asignados" los correos de las personas programadas en él.
@@ -102,7 +102,7 @@ function render() {
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
   document.querySelectorAll('#app input[id]:not([type=checkbox]):not([type=file]):not([type=date]),#app textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
-  $('#app').innerHTML = V();
+  $('#app').innerHTML = bloqueoJor() || V();
   for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && !el.value && $('#app').contains(el)) el.value = v; }
   if (foco) { const f = document.getElementById(foco); if (f) f.focus({ preventScroll: true }); }
   latido();
@@ -170,6 +170,7 @@ function vHoy() {
   <div class="cols">
     <section class="card"><h2>Tu día</h2>${mias.length ? `<div class="linea">${mias.map(itemLinea).join('')}</div>` : '<p class="vacio">No tienes actividades asignadas hoy.</p>'}
       <div class="pie"><a class="lnk" href="#despacho/${t}">Ver trabajos en ejecución →</a></div></section>
+    ${cardJornadaEquipo()}
     <section class="card mini-ag"><h2>Agenda <a class="lnk small" href="#agenda/${t}">Abrir →</a></h2>${calAgenda(t.slice(0, 7), t, true)}</section>
     <section class="card"><h2>Equipos y carro hoy</h2>${equipos.map(r => { const a = actsDia(t).filter(x => (x.recursos || []).includes(r.id)); return `<div class="eq"><b>${esc(r.nombre)}</b>${a.length ? a.map(x => `<span class="chip t-${x.tipo}${x.estado === 'provisional' ? ' prov' : ''}" data-on="editAct" data-arg="${x.id}">${x.inicio && !x.jornadaCompleta ? fmt12(x.inicio) + ' · ' : ''}${esc(x.titulo)}</span>`).join('') : '<span class="muted small">Libre</span>'}</div>`; }).join('') || '<p class="vacio">Sin equipos registrados.</p>'}
       <div class="pie"><a class="lnk" href="#programacion/${sig}">Programación de ${fechaCorta(sig)} →</a></div></section>
@@ -227,6 +228,130 @@ function despSemana() {
 }
 
 /* ================= CALENDARIO ================= */
+/* ================= JORNADA LABORAL (inicio y fin con hora del servidor y ubicación) =================
+   La ventana del día sale de la programación: si tiene un trabajo de 4 pm a 11 pm, esa es su jornada.
+   Sin trabajos asignados aplica el horario normal (L–V 6:30–2:30, sáb 7–11). El tiempo después del fin solo
+   cuenta si el administrador lo autoriza. Sin señal se guarda con la hora del celular corregida y se sube después. */
+const JOR = { off: Number((() => { try { return localStorage.getItem('ips-off'); } catch (e) { return 0; } })()) || 0, pos: null, err: null, watch: null, ultUbi: 0, avisos: {}, tick: null };
+const ahoraSrv = () => new Date(Date.now() + JOR.off);
+const hhmm = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+async function sincHora() {
+  if (!navigator.onLine) return;
+  try { const t0 = Date.now(), r = await fetch(location.pathname + '?hora=' + t0, { method: 'HEAD', cache: 'no-store' }), d = Date.parse(r.headers.get('date')); if (d) { JOR.off = d - (t0 + Date.now()) / 2; try { localStorage.setItem('ips-off', String(JOR.off)); } catch (e) {} } } catch (e) {}
+}
+function ventanaJor(email, f) {
+  const acts = actsDia(f).filter(a => a.estado !== 'cancelada' && (a.personas || []).includes(email));
+  if (acts.length) { const r = acts.map(a => a.jornadaCompleta ? (L.jornada(f) || ['06:30', '14:30']) : [a.inicio, a.fin]); return { ini: r.map(x => x[0]).sort()[0], fin: r.map(x => x[1]).sort().pop(), acts }; }
+  const j = L.jornada(f); return j ? { ini: j[0], fin: j[1], acts } : null;
+}
+const claveJor = f => 'ips-jor-' + S.email + '-' + f;
+const jorEstado = f => { try { return JSON.parse(localStorage.getItem(claveJor(f)) || '{}'); } catch (e) { return {}; } };
+const extraAut = (email, f) => ((cfg('jornadas').extra || {})[email + '|' + f]) || null;
+function sospechas() {
+  const out = [], tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+  if (tz && tz !== 'America/Bogota') out.push('zona horaria ' + tz + ' (posible VPN)');
+  if (Math.abs(JOR.off) > 3 * 60000) out.push('la hora del celular difiere ' + Math.round(Math.abs(JOR.off) / 60000) + ' min');
+  return out;
+}
+function alertaAdmin(clave, texto, extra) { // una vez cada 30 min por tipo: queda en Novedades y llega por correo
+  const t = Date.now(); if (JOR.avisos[clave] && t - JOR.avisos[clave] < 30 * 60000) return; JOR.avisos[clave] = t;
+  guardar('eventos', { id: uid('ev'), tipo: 'alerta', texto, clave, fecha: ymd(ahoraSrv()), por: S.email, nombre: persona(S.email), ts: new Date().toISOString(), ...(extra || {}) }).catch(() => {});
+  drive('alerta', { asunto: 'IPSUPPORT · ' + persona(S.email) + ': ' + texto, texto: texto + (JOR.pos ? '\nUbicación: https://maps.google.com/?q=' + JOR.pos.lat + ',' + JOR.pos.lng : '') }).catch(() => {});
+}
+function vigilarUbi(forzar) {
+  if (!navigator.geolocation) { JOR.err = 'Este celular no permite ubicación'; return; }
+  if (JOR.watch != null && !forzar) return; if (JOR.watch != null) navigator.geolocation.clearWatch(JOR.watch);
+  JOR.watch = navigator.geolocation.watchPosition(p => {
+    const habia = JOR.err; JOR.err = null; JOR.pos = { lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy) };
+    const f = ymd(ahoraSrv()), e = jorEstado(f);
+    if (e.inicio && !e.fin && Date.now() - JOR.ultUbi > 15 * 60000) { JOR.ultUbi = Date.now(); guardar('eventos', { id: uid('ev'), tipo: 'ubicacion', texto: 'ubicación en jornada', fecha: f, por: S.email, nombre: persona(S.email), ts: ahoraSrv().toISOString(), ...JOR.pos }).catch(() => {}); }
+    if (habia) render();
+  }, err => {
+    JOR.err = err.code === 1 ? 'La ubicación está desactivada o sin permiso' : 'No se pudo obtener la ubicación';
+    const f = ymd(ahoraSrv()), e = jorEstado(f); if (e.inicio && !e.fin) alertaAdmin('ubi', 'apagó o bloqueó la ubicación durante la jornada');
+    render();
+  }, { enableHighAccuracy: true, maximumAge: 60000, timeout: 30000 });
+}
+function iniciarRelojJor() {
+  if (esAdmin() || S.modo !== 'firebase' && S.modo !== 'demo') return;
+  sincHora(); vigilarUbi();
+  window.addEventListener('online', sincHora);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { sincHora(); vigilarUbi(true); } });
+  clearInterval(JOR.tick); JOR.tick = setInterval(() => { if (st.vista === 'proyectos' && !document.querySelector('#modal.on')) render(); }, 30000);
+}
+function bloqueoJor() {
+  if (esAdmin() || !JOR.err) return '';
+  const e = jorEstado(ymd(ahoraSrv())); if (!e.inicio || e.fin) return '';
+  return `<div class="centro bloqueo"><h2>Activa la ubicación para continuar</h2><p class="muted">Durante la jornada la app necesita tu ubicación. ${esc(JOR.err)}. Tu jefe ya recibió el aviso.</p><button class="btn p" data-on="reintentarUbi">Ya la activé</button></div>`;
+}
+function cardJornada() {
+  const now = ahoraSrv(), f = ymd(now), h = hhmm(now), v = ventanaJor(S.email, f), e = jorEstado(f), aut = extraAut(S.email, f), sos = sospechas();
+  if (!v) return `<section class="card jor"><h2>Jornada</h2><p class="muted">Hoy no tienes jornada programada.</p></section>`;
+  const faltan = L.toMin(v.ini) - L.toMin(h), finDe = aut ? aut.hasta : v.fin;
+  let cuerpo;
+  if (!e.inicio && L.toMin(h) >= L.toMin(v.fin)) cuerpo = `<p>Tu jornada de hoy (${fmt12(v.ini)} – ${fmt12(v.fin)}) ya terminó y no registraste inicio.</p>`;
+  else if (!e.inicio) cuerpo = faltan > 0
+    ? `<div class="jor-reloj">${fmt12(h)}</div><p>Faltan ${faltan >= 60 ? Math.floor(faltan / 60) + ' h ' : ''}${faltan % 60} min para iniciar.</p><button class="btn grande" disabled>Iniciar jornada · disponible a las ${fmt12(v.ini)}</button>`
+    : `<div class="jor-reloj">${fmt12(h)}</div>${faltan < -15 ? `<p class="txt-mal">Vas ${-faltan} min tarde.</p>` : ''}<button class="btn p grande" data-on="iniciarJor"${JOR.pos ? '' : ' disabled'}>Iniciar jornada</button>${JOR.pos ? '' : '<p class="small muted">Esperando tu ubicación…</p>'}`;
+  else if (!e.fin) {
+    const pasado = L.toMin(h) > L.toMin(v.fin);
+    cuerpo = `<p>En jornada desde <b>${fmt12(e.inicioH)}</b>. Termina a las <b>${fmt12(finDe)}</b>${aut ? ' (tiempo extra autorizado)' : ''}.</p>
+      ${pasado && !aut ? `<p class="aviso warn"><span>Tu horario terminó a las ${fmt12(v.fin)}. El tiempo de más no se cuenta sin autorización.</span></p>${e.pidioExtra ? '<p class="small muted">Solicitud de tiempo extra enviada.</p>' : '<button class="btn" data-on="pedirExtra">Solicitar tiempo extra</button>'}` : ''}
+      <button class="btn p grande" data-on="finalizarJor"${JOR.pos ? '' : ' disabled'}>Finalizar jornada</button>`;
+  } else cuerpo = `<p>Jornada registrada: <b>${fmt12(e.inicioH)} – ${fmt12(e.finH)}</b>.${e.sinSubir ? ' Se subirá al volver la señal.' : ''}</p>`;
+  return `<section class="card jor"><h2>Jornada de hoy <span class="small muted">${fmt12(v.ini)} – ${fmt12(v.fin)}${v.acts.length && !v.acts.every(a => a.jornadaCompleta) ? ' · horario especial' : ''}</span></h2>${cuerpo}
+    <div class="jor-chk"><span class="${JOR.pos ? 'ok' : 'mal'}">Ubicación: ${JOR.pos ? 'activa (±' + JOR.pos.acc + ' m)' : esc(JOR.err || 'buscando…')}</span><span class="${sos.length ? 'mal' : 'ok'}">Red y hora: ${sos.length ? esc(sos.join(' · ')) : 'correctas'}</span><span class="${navigator.onLine ? 'ok' : 'warn'}">${navigator.onLine ? 'En línea' : 'Sin señal: se guarda y se sube después'}</span></div></section>`;
+}
+async function marcarJor(accion) {
+  await sincHora();
+  const now = ahoraSrv(), f = ymd(now), h = hhmm(now), v = ventanaJor(S.email, f), e = jorEstado(f);
+  if (!v) return toast('Hoy no tienes jornada programada', 'mal');
+  if (!JOR.pos) return toast('Activa la ubicación para continuar', 'mal');
+  if (accion === 'inicio' && L.toMin(h) >= L.toMin(v.fin)) return toast('Tu jornada de hoy ya terminó', 'mal');
+  if (accion === 'inicio' && L.toMin(h) < L.toMin(v.ini)) return toast('Todavía no es la hora de inicio (' + fmt12(v.ini) + ')', 'mal');
+  const sos = sospechas(); if (sos.length) alertaAdmin('red', 'marcó ' + accion + ' con ' + sos.join(' y '));
+  e[accion] = now.toISOString(); e[accion + 'H'] = h; e.sinSubir = !navigator.onLine;
+  try { localStorage.setItem(claveJor(f), JSON.stringify(e)); } catch (x) {}
+  const ini = e.inicioH || v.ini;
+  const extra = accion === 'fin' ? jorCuenta(v, ini, h, extraAut(S.email, f)) : null;
+  guardar('eventos', { id: uid('ev'), tipo: 'jornada', accion, fecha: f, hora: h, texto: (accion === 'inicio' ? 'inició jornada' : 'finalizó jornada') + ' a las ' + fmt12(h), ventana: v.ini + '-' + v.fin, por: S.email, nombre: persona(S.email), ts: now.toISOString(), disp: new Date().toISOString(), sospechas: sos, ...(extra || {}), ...JOR.pos }).catch(() => {});
+  if (accion === 'inicio' && L.toMin(h) - L.toMin(v.ini) > 15) alertaAdmin('tarde', 'inició jornada tarde, a las ' + fmt12(h));
+  if (accion === 'fin' && L.toMin(h) < L.toMin(v.fin) - 15) alertaAdmin('temprano', 'finalizó jornada antes de tiempo, a las ' + fmt12(h));
+  toast(accion === 'inicio' ? 'Jornada iniciada' : 'Jornada finalizada' + (extra ? ` · ${extra.horasNormales} h normales${extra.horasExtra ? ' + ' + extra.horasExtra + ' h extra' : ''}` : ''));
+  render();
+}
+function jorCuenta(v, ini, fin, aut) { // horas que cuentan: dentro de la ventana; las extra solo hasta lo autorizado
+  const a = Math.max(L.toMin(ini), L.toMin(v.ini)), b = Math.min(L.toMin(fin), L.toMin(v.fin));
+  const ex = aut ? Math.max(0, Math.min(L.toMin(fin), L.toMin(aut.hasta)) - L.toMin(v.fin)) : 0;
+  return { horasNormales: Math.max(0, Math.round((b - a) / 6) / 10), horasExtra: Math.round(ex / 6) / 10, extraAutorizado: aut ? aut.hasta : '' };
+}
+function pedirExtra() {
+  const f = ymd(ahoraSrv()), e = jorEstado(f); e.pidioExtra = true; try { localStorage.setItem(claveJor(f), JSON.stringify(e)); } catch (x) {}
+  guardar('eventos', { id: uid('ev'), tipo: 'extra', fecha: f, texto: 'solicita tiempo extra', por: S.email, nombre: persona(S.email), ts: ahoraSrv().toISOString() }).catch(() => {});
+  drive('alerta', { asunto: 'IPSUPPORT · ' + persona(S.email) + ' solicita tiempo extra', texto: 'Entra a la app (Hoy → Jornada del equipo) para autorizarlo o negarlo.' }).catch(() => {});
+  toast('Solicitud enviada a tu jefe'); render();
+}
+async function autorizarExtra(k) {
+  const hasta = prompt('¿Hasta qué hora autorizas el tiempo extra? (formato 24 h, ej. 16:00)', '16:00'); if (!hasta) return;
+  if (!/^\d{1,2}:\d{2}$/.test(hasta)) return toast('Escribe la hora como 16:00', 'mal');
+  const j = cfg('jornadas'), extra = { ...(j.extra || {}), [k]: { hasta: hasta.padStart(5, '0'), por: S.email, ts: new Date().toISOString() } };
+  await seguro(() => guardar('config', { ...j, id: 'jornadas', extra }), 'Tiempo extra autorizado hasta ' + fmt12(hasta.padStart(5, '0')));
+}
+function cardJornadaEquipo() {
+  const f = hoy(), ev = arr('eventos').filter(x => x.fecha === f);
+  const gente = [...new Set(actsDia(f).filter(a => a.estado !== 'cancelada').flatMap(a => a.personas || []))];
+  ev.filter(x => x.tipo === 'jornada' || x.tipo === 'extra').forEach(x => { if (!gente.includes(x.por)) gente.push(x.por); });
+  if (!gente.length) return '';
+  const filas = gente.map(email => {
+    const v = ventanaJor(email, f), mio = ev.filter(x => x.por === email), ini = mio.find(x => x.tipo === 'jornada' && x.accion === 'inicio'), fin = mio.find(x => x.tipo === 'jornada' && x.accion === 'fin');
+    const pide = mio.find(x => x.tipo === 'extra'), aut = extraAut(email, f), alertas = mio.filter(x => x.tipo === 'alerta').length, ubi = [...mio].reverse().find(x => x.lat);
+    const tarde = !ini && v && hhmm(new Date()) > v.ini;
+    const estado = fin ? `Terminó ${fmt12(fin.hora)}${fin.horasExtra ? ` · +${fin.horasExtra} h extra` : ''}` : ini ? `En jornada desde ${fmt12(ini.hora)}` : tarde ? '<span class="txt-mal">Sin iniciar</span>' : 'Aún no inicia';
+    return `<div class="fila-r"><div><b>${esc(persona(email))}</b><div class="small muted">${v ? fmt12(v.ini) + ' – ' + fmt12(v.fin) : 'sin jornada'}</div></div><div class="small">${estado}${alertas ? ` · <span class="txt-mal">${alertas} alerta(s)</span>` : ''}${ubi ? ` · <a class="lnk" href="https://maps.google.com/?q=${ubi.lat},${ubi.lng}" target="_blank" rel="noopener">ver ubicación</a>` : ''}</div>${pide && !aut ? `<button class="btn s p" data-on="autorizarExtra" data-arg="${esc(email + '|' + f)}">Autorizar extra</button>` : aut ? `<span class="tag ok">Extra hasta ${fmt12(aut.hasta)}</span>` : ''}</div>`;
+  }).join('');
+  return `<section class="card"><h2>Jornada del equipo hoy</h2>${filas}<p class="small muted">Inicio y fin con hora del servidor y ubicación. El tiempo extra solo cuenta si lo autorizas.</p></section>`;
+}
+
 /* ================= AGENDA (reuniones, visitas, pendientes) ================= */
 const esAgenda = a => a.tipo !== 'obra' && a.estado !== 'cancelada';
 function calAgenda(mes, sel, mini) {
@@ -457,9 +582,16 @@ async function guardarAct() {
   closeModal();
   await seguro(async () => {
     if (np) { const ops = [{ col: 'proyectos', obj: np }]; if (!S.data.clientes.get(np.sigla)) ops.push({ col: 'clientes', obj: { id: np.sigla, sigla: np.sigla, nombre: np.sigla, zona: '', grupo: '' } }); await lote(ops); }
-    await guardar('actividades', a);
+    await guardar('actividades', a); sincCalendario(a);
     if (actCtx.pre.bandejaId) await actualizar('bandeja', actCtx.pre.bandejaId, { estado: 'programado', actividadId: a.id, fechaProgramada: a.fecha });
   }, a.estado === 'provisional' ? 'Reserva provisional guardada (vence en 3 días)' : 'Actividad guardada');
+}
+function sincCalendario(a) { // reuniones, visitas y pendientes de la Agenda → Google Calendar del administrador, con recordatorio
+  if (!esAdmin() || S.modo !== 'firebase' || !driveUrl()) return;
+  if (a.tipo === 'obra' || a.estado === 'cancelada') { if (a.calId) drive('agenda', { borrar: true, calId: a.calId }).then(() => actualizar('actividades', a.id, { calId: '' })).catch(() => {}); return; }
+  const j = L.jornada(a.fecha) || ['06:30', '14:30'], ini = a.jornadaCompleta ? j[0] : a.inicio, fin = a.jornadaCompleta ? j[1] : a.fin;
+  drive('agenda', { calId: a.calId || '', titulo: a.titulo, inicio: a.fecha + 'T' + ini + ':00-05:00', fin: a.fecha + 'T' + fin + ':00-05:00', lugar: a.lugar || '', descripcion: [a.instrucciones, (a.personas || []).map(persona).join(', ')].filter(Boolean).join('\n') })
+    .then(r => { if (r.calId && r.calId !== a.calId) actualizar('actividades', a.id, { calId: r.calId }); }).catch(e => console.warn('calendario', e));
 }
 function gcal(a) {
   const f = a.fecha.replace(/-/g, ''), [s, e] = L.rangoAct(a);
@@ -525,7 +657,7 @@ function vProyectos() {
   if (st.tipoF) ps = ps.filter(p => p.tipo === st.tipoF);
   if (st.q) { const q = st.q.toLowerCase(); ps = ps.filter(p => (p.codigo + ' ' + p.descripcion + ' ' + p.tipo + ' ' + cliNombre(p.sigla)).toLowerCase().includes(q)); }
   ps.sort((a, b) => (atraso(b) ? 1 : 0) - (atraso(a) ? 1 : 0) || (a.fechaInicio || '9').localeCompare(b.fechaInicio || '9'));
-  return `<div class="barra"><h1 class="tit-v">Proyectos</h1><span class="sp"></span>${esAdmin() ? `<button class="btn p" data-on="nuevoProy">${icon('plus')} Nuevo proyecto</button>` : ''}</div>
+  return `${esAdmin() ? '' : cardJornada()}<div class="barra"><h1 class="tit-v">Proyectos</h1><span class="sp"></span>${esAdmin() ? `<button class="btn p" data-on="nuevoProy">${icon('plus')} Nuevo proyecto</button>` : ''}</div>
   <div class="barra filtros"><div class="seg">${[['activos', 'Activos'], ['cerrados', 'Finalizados'], ['todos', 'Todos']].map(([k, v]) => `<button class="${st.filtro === k ? 'on' : ''}" data-on="filtroP" data-arg="${k}">${v}</button>`).join('')}</div>
   <select data-change="tipoF" aria-label="Tipo"><option value="">Todos los tipos</option>${L.TIPOS_PROYECTO.map(t => `<option${st.tipoF === t ? ' selected' : ''}>${t}</option>`).join('')}</select>
   <input type="search" placeholder="Buscar código, cliente…" value="${esc(st.q)}" data-input="buscarP" aria-label="Buscar"></div>
@@ -1069,9 +1201,9 @@ setInterval(() => { if (fase === 'app') { ultLatido = 0; latido(); } }, 150000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && fase === 'app') { ultLatido = 0; latido(); } });
 const VISTO = 'ips-novedades-visto';
 const visto = () => { try { return localStorage.getItem(VISTO) || ''; } catch (e) { return ''; } };
-const novedades = () => arr('eventos').filter(e => e.por !== S.email).sort((a, b) => b.ts.localeCompare(a.ts));
+const novedades = () => arr('eventos').filter(e => e.por !== S.email && e.tipo !== 'ubicacion').sort((a, b) => b.ts.localeCompare(a.ts));
 const novedadesSinVer = () => novedades().filter(e => e.ts > visto());
-const ICO_EV = { checklist: '✓', 'checklist-x': '↺', 'checklist-nuevo': '+', faltante: '!', registro: '📷', nota: '✎', maleta: '🧰', 'maleta-nov': '⚠', entrada: '●' };
+const ICO_EV = { alerta: '⚠', jornada: '◷', extra: '+', checklist: '✓', 'checklist-x': '↺', 'checklist-nuevo': '+', faltante: '!', registro: '📷', nota: '✎', maleta: '🧰', 'maleta-nov': '⚠', entrada: '●' };
 let avisados = null;
 function avisarNuevos() {
   if (!esAdmin()) return;
@@ -1228,7 +1360,7 @@ const H = {
   nuevaAct: arg => editAct(null, arg === 'provisional' ? { estado: 'provisional', fecha: hoy() } : null),
   nuevaActFecha: f => editAct(null, { estado: 'provisional', fecha: f }),
   editAct: id => { if (id) editAct(id); }, guardarAct,
-  borrarAct: id => confirmar('Se eliminará esta actividad y se liberará su espacio.', () => seguro(() => borrar('actividades', id), 'Actividad eliminada')),
+  borrarAct: id => confirmar('Se eliminará esta actividad y se liberará su espacio.', () => { const a = S.data.actividades.get(id); if (a && a.calId) drive('agenda', { borrar: true, calId: a.calId }).catch(() => {}); return seguro(() => borrar('actividades', id), 'Actividad eliminada'); }),
   ponerHora: arg => { const [h, d] = arg.split('|'); $('#fa_jor').checked = false; $('#fa_ini').value = h; $('#fa_fin').value = fromMin(toMin(h) + Number(d)); revisarAct(); },
   pista: (id, el, ev) => {
     if (ev.target !== el && !ev.target.classList.contains('jor') && !ev.target.classList.contains('ahora')) return;
@@ -1240,7 +1372,7 @@ const H = {
   celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
   despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
   despModo: m => { st.modoDesp = m; render(); },
-  irAg: f => ir('agenda/' + f), verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
+  irAg: f => ir('agenda/' + f), iniciarJor: () => marcarJor('inicio'), finalizarJor: () => marcarJor('fin'), pedirExtra: () => pedirExtra(), autorizarExtra: k => autorizarExtra(k), reintentarUbi: () => { JOR.err = null; vigilarUbi(true); render(); }, verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
   irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
   mesNav: n => { const [y, m] = st.mes.split('-').map(Number); st.mes = n === '0' ? mesStr(new Date()) : mesStr(new Date(y, m - 1 + Number(n), 1)); ir('calendario/' + st.mes); },
   programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
