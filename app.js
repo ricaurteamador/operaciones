@@ -501,6 +501,92 @@ async function guardarNovPer() {
   verNovPer();
 }
 async function borrarNovPer(id) { await seguro(() => guardar('config', { id: 'personal', lista: ausencias().filter(x => x.id !== id) }), 'Novedad quitada'); verNovPer(); }
+/* ================= NOTAS DE CAMPO A MANO (dibujar sobre plano, hoja o foto) ================= */
+const DIB = { color: '#c62828', ancho: 4, trazos: [], img: null, fondoTipo: 'cuadricula', act: null };
+function abrirDibujo(src) {
+  DIB.trazos = []; DIB.img = null; DIB.fondoTipo = src ? 'foto' : 'cuadricula';
+  openModal(`<h2>Nota a mano</h2><p class="small muted">Dibuja con el dedo, el lápiz o el mouse. Se guarda como foto del registro de campo.</p>
+  <div class="dib-bar"><span class="small muted">Color</span>${[['#c62828', 'Rojo'], ['#2E36B0', 'Azul'], ['#1b1c20', 'Negro'], ['#1f8a4c', 'Verde']].map(([c, n]) => `<button class="dib-c${c === DIB.color ? ' on' : ''}" style="background:${c}" data-on="dibColor" data-arg="${c}" aria-label="${n}"></button>`).join('')}
+  <span class="sp"></span><button class="btn s" data-on="dibFondo" data-arg="cuadricula">Cuadrícula</button><button class="btn s" data-on="dibFondo" data-arg="blanco">Hoja</button><label class="btn s">Sobre una foto<input type="file" id="dib_foto" accept="image/*" hidden></label>
+  <button class="btn s" data-on="dibDeshacer">Deshacer</button><button class="btn s" data-on="dibLimpiar">Limpiar</button></div>
+  <canvas id="dib" width="1200" height="850" class="dib" aria-label="Área para dibujar"></canvas>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="dibGuardar">Agregar al registro</button></div>`, true);
+  const c = $('#dib'); if (!c) return;
+  if (src) { const im = new Image(); im.onload = () => { DIB.img = im; pintarDib(); }; im.src = src; }
+  const pt = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+  c.addEventListener('pointerdown', e => { e.preventDefault(); c.setPointerCapture(e.pointerId); DIB.act = { color: DIB.color, ancho: DIB.ancho * (e.pointerType === 'pen' ? (e.pressure || .5) * 2 : 1), p: [pt(e)] }; DIB.trazos.push(DIB.act); pintarDib(); });
+  c.addEventListener('pointermove', e => { if (!DIB.act) return; e.preventDefault(); DIB.act.p.push(pt(e)); pintarDib(); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => c.addEventListener(ev, () => { DIB.act = null; }));
+  pintarDib();
+}
+function pintarDib() {
+  const c = $('#dib'); if (!c) return; const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  if (DIB.img) { const k = Math.min(c.width / DIB.img.width, c.height / DIB.img.height), w = DIB.img.width * k, h = DIB.img.height * k; g.drawImage(DIB.img, (c.width - w) / 2, (c.height - h) / 2, w, h); }
+  else if (DIB.fondoTipo === 'cuadricula') { g.strokeStyle = '#e4e6ee'; g.lineWidth = 1; for (let x = 0; x <= c.width; x += 30) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke(); } for (let y = 0; y <= c.height; y += 30) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); } }
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const t of DIB.trazos) { g.strokeStyle = t.color; g.lineWidth = t.ancho; g.beginPath(); t.p.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); if (t.p.length === 1) g.lineTo(t.p[0][0] + .1, t.p[0][1]); g.stroke(); }
+}
+async function guardarDibujo() {
+  const c = $('#dib'); if (!c) return; if (!DIB.trazos.length) return toast('Dibuja algo primero', 'mal');
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .85)); if (!blob) return toast('No se pudo guardar el dibujo', 'mal');
+  const f = await prepararFoto(new File([blob], 'nota-a-mano.jpg', { type: 'image/jpeg' })); f.nota = 'Nota a mano';
+  FT.sel.push(f); closeModal(); toast('Dibujo agregado. Guarda el registro para subirlo.'); render();
+}
+/* ================= INFORME PARA EL CLIENTE (borrador → revisión → aprobación → enlace) ================= */
+const INF = { pid: null, fixes: [] };
+const CORRECCIONES = [[/\bcielo razo\b/gi, 'cielo raso'], [/\bq\b/gi, 'que'], [/\bxq\b|\bporq\b/gi, 'porque'], [/\btb\b|\btmb\b/gi, 'también'], [/\bmas\b(?= de| que)/gi, 'más'], [/\besta(?= listo| lista| terminad| instalad| pendiente)/gi, 'está'], [/\bse probo\b/gi, 'se probó'], [/\binstalacion\b/gi, 'instalación'], [/\bcamara(s?)\b/gi, 'cámara$1'], [/\bsenal\b/gi, 'señal'], [/\belectrico\b/gi, 'eléctrico'], [/\bcableado electrico\b/gi, 'cableado eléctrico'], [/\bdia(s?)\b/gi, 'día$1'], [/\btecnic([oa]s?)\b/gi, 'técnic$1'], [/\bconfiguracion\b/gi, 'configuración'], [/\bubicacion\b/gi, 'ubicación'], [/\bvisita tecnica\b/gi, 'visita técnica'], [/ {2,}/g, ' '], [/ ([,.;:])/g, '$1']];
+function informeCliente(id) {
+  const p = proy(id); if (!p) return; INF.pid = id; asegurarFotos(id);
+  const bit = (p.bitacora || []).slice(-6).map(b => b.texto.trim()).filter(Boolean), pend = (p.checklist || []).filter(c => !c.hecho).map(c => c.texto), hechos = (p.checklist || []).filter(c => c.hecho).map(c => c.texto);
+  const prev = p.informe || {}, fotos = FT.pid === id ? FT.lista.filter(f => !f.doc) : [];
+  openModal(`<h2>Informe para el cliente · ${esc(p.codigo)}</h2><p class="small muted">Borrador: el cliente no ve nada hasta que lo apruebes. Nunca se incluyen costos, proveedores, nombres del personal ni la bitácora interna.</p>
+  <label for="if_t">Título</label><input id="if_t" spellcheck="true" lang="es" value="${esc(prev.titulo || 'Informe de avance · ' + (p.descripcion || p.tipo))}">
+  <label for="if_r">Trabajo realizado</label><textarea id="if_r" rows="5" spellcheck="true" lang="es">${esc(prev.realizado || (hechos.length ? hechos.map(h => '• ' + h).join('\n') : bit.join('\n')))}</textarea>
+  <label for="if_p">Próximos pasos</label><textarea id="if_p" rows="3" spellcheck="true" lang="es">${esc(prev.proximos || pend.map(h => '• ' + h).join('\n'))}</textarea>
+  <div class="f2"><label class="chk"><input type="checkbox" id="if_av" ${prev.sinAvance ? '' : 'checked'}> Mostrar avance y etapas</label><label class="chk"><input type="checkbox" id="if_fe" ${prev.sinFecha ? '' : 'checked'}> Mostrar fecha estimada de entrega</label></div>
+  <label>Fotos para el cliente <span class="small muted">(máximo 6)</span></label>
+  ${fotos.length ? `<div class="galeria inf-f">${fotos.slice(0, 24).map(f => `<label class="g-it"><img src="${f.mini || f.img}" alt="Foto"><input type="checkbox" name="if_fo" value="${f.id}"${(prev.fotosIds || []).includes(f.id) ? ' checked' : ''}></label>`).join('')}</div>` : '<p class="small muted">Este proyecto aún no tiene fotos.</p>'}
+  <div id="if_rev" class="inf-rev"></div>
+  <div class="fila-btn"><button class="btn" data-on="infRevisar">Revisar ortografía</button><span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button><button class="btn p" data-on="infPublicar" data-arg="${id}">Aprobar y crear enlace</button></div>
+  ${p.informe && p.informe.token ? `<p class="small muted">Última versión aprobada: ${tiempoRel(p.informe.aprobado)} · <a class="lnk" target="_blank" rel="noopener" href="${urlInforme(p.informe.token)}">ver lo que ve el cliente</a></p>` : ''}`, true);
+}
+const urlInforme = t => location.href.split('#')[0].replace(/[^/]*$/, '') + 'cliente.html?t=' + t;
+function revisarInforme() {
+  INF.fixes = [];
+  ['if_t', 'if_r', 'if_p'].forEach(id => { const v = $('#' + id).value; CORRECCIONES.forEach(([re, rep], k) => { re.lastIndex = 0; const m = v.match(re); if (m) m.forEach(x => { const nuevo = x.replace(re, rep); re.lastIndex = 0; if (nuevo !== x && !INF.fixes.some(f => f.id === id && f.de === x)) INF.fixes.push({ id, de: x, a: nuevo, k }); }); }); });
+  ['if_r', 'if_p'].forEach(id => { const v = $('#' + id).value; v.split('\n').forEach(l => { const t = l.replace(/^[•\-\s]+/, ''); if (t && /^[a-záéíóúñ]/.test(t)) INF.fixes.push({ id, de: t.slice(0, 1), a: t.slice(0, 1).toUpperCase(), linea: t, may: true }); }); });
+  $('#if_rev').innerHTML = INF.fixes.length ? `<b>${INF.fixes.length} sugerencia(s)</b>${INF.fixes.map((f, i) => `<div class="inf-fx"><span>${f.may ? `Mayúscula al inicio: “${esc(f.linea.slice(0, 40))}”` : (f.de.trim() ? `“${esc(f.de.trim())}” → <b>${esc(f.a.trim())}</b>` : 'Espacios de más')}</span><button class="btn s" data-on="infAplicar" data-arg="${i}">Aplicar</button></div>`).join('')}<p class="small muted">El corrector del navegador también subraya en rojo las palabras dudosas.</p>` : '<p class="ok-t">Sin errores comunes encontrados. Revisa igual las palabras subrayadas en rojo.</p>';
+}
+function aplicarCorreccion(i) {
+  const f = INF.fixes[i]; if (!f) return; const el = $('#' + f.id);
+  if (f.may) el.value = el.value.replace(f.linea, f.linea.slice(0, 1).toUpperCase() + f.linea.slice(1));
+  else { const [re, rep] = CORRECCIONES[f.k]; re.lastIndex = 0; el.value = el.value.replace(re, rep); }
+  revisarInforme();
+}
+async function publicarInforme(id) {
+  const p = proy(id); if (!p) return;
+  const tit = $('#if_t').value.trim(), real = $('#if_r').value.trim(), prox = $('#if_p').value.trim();
+  if (!tit || !real) return toast('Escribe el título y el trabajo realizado', 'mal');
+  revisarInforme(); if (INF.fixes.length && !confirm(`Quedan ${INF.fixes.length} sugerencia(s) de ortografía sin aplicar. ¿Publicar así?`)) return;
+  const ids = marcados('if_fo').slice(0, 6), sinAvance = !$('#if_av').checked, sinFecha = !$('#if_fe').checked;
+  toast('Preparando el informe…');
+  const fotos = [];
+  for (const fid of ids) { const f = FT.lista.find(x => x.id === fid); if (!f) continue; let src = f.img || verCache.get(f.id); if (!src && f.driveId) { try { src = (await drive('ver', { proyecto: id, archivo: f.driveId })).img; } catch (e) {} } src = src || f.mini; try { const b = await (await fetch(src)).blob(); fotos.push((await comprimir(b, 900, .6)).url); } catch (e) { fotos.push(f.mini); } }
+  const token = (p.informe && p.informe.token) || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)).slice(0, 24);
+  const fin = p.fechaPactada || (p.fechaInicio && p.diasEstimados ? L.sumarLaborables(p.fechaInicio, Number(p.diasEstimados)) : '');
+  const cont = { tipo: 'cliente', empresa: 'Soporte y Telecomunicaciones IPSUPPORT S.A.S.', codigo: p.codigo, cliente: cliNombre(p.sigla), titulo: tit, realizado: real, proximos: prox, avance: sinAvance ? null : avance(p), etapas: sinAvance ? [] : (p.etapas || []).map(e => ({ n: e.n, estado: e.estado })), entrega: sinFecha ? '' : fin, corte: hoy(), fotos };
+  let tam = JSON.stringify(cont).length; while (tam > 950000 && cont.fotos.length) { cont.fotos.pop(); tam = JSON.stringify(cont).length; }
+  await seguro(async () => {
+    await publicar(token, cont);
+    await actualizar('proyectos', id, { informe: { token, titulo: tit, realizado: real, proximos: prox, fotosIds: ids, sinAvance, sinFecha, aprobado: new Date().toISOString(), por: S.email } });
+  });
+  const url = urlInforme(token), msg = `Hola, le compartimos el informe de avance del proyecto ${p.codigo}: ${url}`;
+  openModal(`<h2>Informe aprobado</h2><p>El cliente ya puede verlo en este enlace${cont.fotos.length < ids.length ? ` (se incluyeron ${cont.fotos.length} fotos por tamaño)` : ''}:</p><input readonly value="${esc(url)}" onclick="this.select()">
+  <div class="fila-btn"><a class="btn" target="_blank" rel="noopener" href="${esc(url)}">Ver como cliente</a><a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar por WhatsApp</a><a class="btn" href="mailto:?subject=${encodeURIComponent('Informe de avance ' + p.codigo)}&body=${encodeURIComponent(msg)}">Enviar por correo</a><span class="sp"></span><button class="btn p" data-on="cerrar">Listo</button></div>
+  <p class="small muted">Si cambias algo, vuelve a aprobar: el mismo enlace se actualiza. Para PDF, abre el enlace e imprime.</p>`);
+}
+
 /* ================= AUTOPLANIFICADOR (solo sugiere) ================= */
 const descartadas = () => { try { return JSON.parse(localStorage.getItem('ips-sug-desc') || '[]'); } catch (e) { return []; } };
 const semanaDe = f => { const d0 = parseD(f), lun = addDays(d0, -((d0.getDay() + 6) % 7)); return [0, 1, 2, 3, 4, 5].map(k => ymd(addDays(lun, k))); };
@@ -990,7 +1076,7 @@ function registroCampo(p) {
     <label for="bt_new" class="small muted">Información levantada, medidas, novedades del día… y las fotos.</label>
     <textarea id="bt_new" rows="4" data-pid="${p.id}" placeholder="Escribe aquí lo que levantaste en sitio">${esc(draft)}</textarea>
     ${FT.sel.length || FT.cargando ? `<div class="galeria sel">${FT.sel.map((f, i) => `<div class="g-it">${f.doc ? `<span class="g-doc">${f.ext ? esc(f.ext.toUpperCase()) : 'DOC'}<small>${esc(f.nombreArchivo || '')}</small></span>` : `<img src="${f.mini}" alt="Foto por guardar ${i + 1}">`}<button class="g-x" data-on="quitarSel" data-arg="${i}" aria-label="Quitar foto">×</button></div>`).join('')}${FT.cargando ? `<div class="g-it g-carga">Procesando ${FT.cargando}…</div>` : ''}</div>` : ''}
-    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos o archivos<input type="file" id="ft_in" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" multiple hidden data-change="fotosSel"></label><span class="sp"></span>${esAdmin() ? `<button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button>` : ''}</div>
+    <div class="fila-btn"><label class="btn s">${icon('cam')} Agregar fotos o archivos<input type="file" id="ft_in" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx" multiple hidden data-change="fotosSel"></label><button class="btn s" data-on="abrirDibujo">Dibujar</button><span class="sp"></span>${esAdmin() ? `<button class="btn s p" data-on="guardarRegistro" data-arg="${p.id}">Guardar registro</button>` : ''}</div>
     <h3>Fotos y archivos <span class="muted small">${FT.lista.length}</span>${esAdmin() && (FT.lista.find(f => f.carpeta) || {}).carpeta ? ` <a class="lnk small" target="_blank" rel="noopener" href="${esc(FT.lista.find(f => f.carpeta).carpeta)}">Abrir carpeta en Drive</a>` : ''}</h3>
     ${FT.lista.length ? `<div class="galeria">${FT.lista.map(f => `<button class="g-it" data-on="verFoto" data-arg="${f.id}" title="${esc(f.nombreArchivo || persona(f.por))}">${f.doc ? `<span class="g-doc">${f.ext ? esc(f.ext.toUpperCase()) : 'DOC'}<small>${esc(f.nombreArchivo || '')}</small></span>` : `<img src="${f.mini || f.img}" alt="Foto de ${esc(persona(f.por))}" loading="lazy">`}</button>`).join('')}</div>` : '<p class="vacio">Sin fotos.</p>'}
     <h3>Bitácora</h3>${(p.bitacora || []).slice(-10).reverse().map(b => `<div class="bit"><small>${esc(persona(b.por))} · ${tiempoRel(b.ts)}${b.fotos ? ' · ' + b.fotos + ' foto(s)' : ''}</small>${esc(b.texto)}</div>`).join('') || '<p class="vacio">Sin notas.</p>'}`;
@@ -1111,7 +1197,7 @@ function verFoto(id) {
   const src = f.img || verCache.get(f.id) || f.mini;
   openModal(`<h2>Foto · ${esc(persona(f.por))}</h2><img class="foto-g" id="ft_grande" src="${src}" alt="Foto del registro de campo">${src === f.mini ? '<p class="small muted" id="ft_cargando">Trayendo la foto de Drive…</p>' : ''}
   <p class="small muted">${tiempoRel(f.ts)}${f.nota ? ' · ' + esc(f.nota) : ''}</p>
-  <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn" id="ft_desc" href="${src}" download="${esc(f.id)}.jpg">Descargar</a>${esAdmin() && f.carpeta ? `<a class="btn" href="${esc(f.carpeta)}" target="_blank" rel="noopener">Abrir carpeta en Drive</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
+  <div class="fila-btn">${esAdmin() || f.por === S.email ? `<button class="btn d" data-on="borrarFotoB" data-arg="${f.id}">Eliminar</button>` : ''}<a class="btn" id="ft_desc" href="${src}" download="${esc(f.id)}.jpg">Descargar</a><button class="btn" data-on="dibujarSobre" data-arg="${f.id}">Dibujar encima</button>${esAdmin() && f.carpeta ? `<a class="btn" href="${esc(f.carpeta)}" target="_blank" rel="noopener">Abrir carpeta en Drive</a>` : ''}<span class="sp"></span><button class="btn" data-on="cerrar">Cerrar</button></div>`, true);
   if (src === f.mini && f.driveId) drive('ver', { proyecto: FT.pid, archivo: f.driveId }).then(r => { verCache.set(f.id, r.img); const g = $('#ft_grande'); if (g) { g.src = r.img; $('#ft_desc').href = r.img; const c = $('#ft_cargando'); if (c) c.remove(); } })
     .catch(e => { const c = $('#ft_cargando'); if (c) c.textContent = 'No se pudo traer la foto completa (' + e.message + '). Se muestra la miniatura.'; });
 }
@@ -1126,7 +1212,7 @@ function vProyecto() {
   return `<a class="lnk" href="#proyectos">← Proyectos</a>
   <section class="p-head"><div><span class="codigo grande">${esc(p.codigo)}</span> <span class="tag">${esc(p.tipo)}</span>${cli.grupo === 'GHT' ? ' <span class="tag ght">GHT</span>' : ''}${p.estado !== 'activo' ? ` <span class="tag">${esc(p.estado)}</span>` : ''}
     <h1>${esc(p.descripcion || cliNombre(p.sigla))}</h1><div class="meta">${esc(cliNombre(p.sigla))}${cli.zona ? ' · ' + L.ZONA_CORTA[cli.zona] : ''}${p.lugar ? ` · <a class="lnk" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lugar)}">${esc(p.lugar)}</a>` : ''}</div></div>
-    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button>${p.estado === 'activo' ? `<button class="btn" data-on="finalizarProy" data-arg="${p.id}">✓ Finalizar</button>` : ''}<a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
+    ${adm ? `<div class="grupo"><button class="btn" data-on="nuevoProy" data-arg="${p.id}">Editar</button>${p.estado === 'activo' ? `<button class="btn" data-on="finalizarProy" data-arg="${p.id}">✓ Finalizar</button>` : ''}<button class="btn" data-on="informeCliente" data-arg="${p.id}">Informe para el cliente</button><a class="btn p" href="#calendario/${(acts.find(a => a.fecha >= hoy()) || acts[0] || { fecha: p.fechaInicio || hoy() }).fecha.slice(0, 7)}">${icon('cal')} Ver en calendario</a></div>` : ''}</section>
   <div class="kpis"><div><b>${av}%</b><span>Checklist</span></div><div><b>${esc(etapaActual(p))}</b><span>Etapa actual</span></div><div><b>${p.diasEstimados ? dias + ' / ' + p.diasEstimados : dias}</b><span>Días laborables (real / estimado)</span></div><div><b>${p.fechaPactada ? fechaCorta(p.fechaPactada) : '—'}</b><span>Fecha pactada</span></div></div>
   ${adm ? `<p class="small muted acceso">Acceso del personal: ${(p.asignados || []).length ? (p.asignados || []).map(persona).map(esc).join(', ') : 'nadie todavía (se da al programar personas en el proyecto)'}</p>` : ''}
   ${at ? `<div class="aviso mal">Atraso: ${esc(at)}.${adm ? ` <button class="btn s" data-on="motivoAtraso" data-arg="${p.id}">Registrar motivo</button>` : ''}</div>` : ''}
@@ -1513,7 +1599,8 @@ const H = {
   celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
   despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
   despModo: m => { st.modoDesp = m; render(); },
-  irAg: f => ir('agenda/' + f), aceptarSug: id => aceptarSug(id), descartarSug: id => { const d = [...descartadas(), id]; try { localStorage.setItem('ips-sug-desc', JSON.stringify(d.slice(-200))); } catch (e) {} render(); }, aceptarTodas: async () => { for (const x of sugerencias(semanaDe(st.fecha || hoy()).filter(f => f >= hoy()))) await aceptarSug(x.id, true); toast('Sugerencias aplicadas'); }, capInput: (v) => { st.cap = v; const el = $('#cap_prev'); if (el) el.innerHTML = chipsCaptura(parseCaptura(v)); }, capturaRapida: () => capturaRapida(), tareaHecha: id => { const b = S.data.bandeja.get(id); if (b) seguro(() => actualizar('bandeja', id, { estado: b.estado === 'hecho' ? 'pendiente' : 'hecho', hechoEn: new Date().toISOString() })); },
+  irAg: f => ir('agenda/' + f), abrirDibujo: () => abrirDibujo(), dibujarSobre: id => { const f = FT.lista.find(x => x.id === id); abrirDibujo(f ? (f.img || verCache.get(f.id) || f.mini) : null); }, dibColor: c => { DIB.color = c; document.querySelectorAll('.dib-c').forEach(b => b.classList.toggle('on', b.dataset.arg === c)); }, dibDeshacer: () => { DIB.trazos.pop(); pintarDib(); }, dibLimpiar: () => { DIB.trazos = []; pintarDib(); }, dibFondo: k => { DIB.fondoTipo = k; DIB.img = null; pintarDib(); }, dibGuardar: () => guardarDibujo(),
+  informeCliente: id => informeCliente(id), infRevisar: () => revisarInforme(), infAplicar: i => aplicarCorreccion(Number(i)), infPublicar: id => publicarInforme(id), aceptarSug: id => aceptarSug(id), descartarSug: id => { const d = [...descartadas(), id]; try { localStorage.setItem('ips-sug-desc', JSON.stringify(d.slice(-200))); } catch (e) {} render(); }, aceptarTodas: async () => { for (const x of sugerencias(semanaDe(st.fecha || hoy()).filter(f => f >= hoy()))) await aceptarSug(x.id, true); toast('Sugerencias aplicadas'); }, capInput: (v) => { st.cap = v; const el = $('#cap_prev'); if (el) el.innerHTML = chipsCaptura(parseCaptura(v)); }, capturaRapida: () => capturaRapida(), tareaHecha: id => { const b = S.data.bandeja.get(id); if (b) seguro(() => actualizar('bandeja', id, { estado: b.estado === 'hecho' ? 'pendiente' : 'hecho', hechoEn: new Date().toISOString() })); },
   aTarea: id => seguro(() => actualizar('bandeja', id, { clase: 'tarea', fecha: hoy(), prioridad: (S.data.bandeja.get(id) || {}).prioridad || 2 }), 'Pasó a tus tareas de hoy'),
   aProyecto: id => aProyecto(id), guardarAProyecto: id => guardarAProyecto(id), prioTarea: id => { const b = S.data.bandeja.get(id); if (b) actualizar('bandeja', id, { prioridad: ((b.prioridad || 2) % 3) + 1 }).catch(() => {}); }, iniciarJor: () => marcarJor('inicio'), finalizarJor: () => marcarJor('fin'), pedirExtra: () => pedirExtra(), autorizarExtra: k => autorizarExtra(k), reintentarUbi: () => { JOR.err = null; vigilarUbi(true); render(); }, verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
   irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
@@ -1566,6 +1653,7 @@ const CH = {
 document.addEventListener('click', e => { const el = e.target.closest('[data-on]'); if (!el || !el.dataset.on) return; const fn = H[el.dataset.on]; if (!fn) return; if (el.tagName === 'A' && !el.getAttribute('href')) e.preventDefault(); fn(el.dataset.arg, el, e); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el.dataset.arg, el, e); });
 document.addEventListener('input', e => { if (e.target.id === 'cap_t') H.capInput(e.target.value); });
+document.addEventListener('change', e => { if (e.target.id === 'dib_foto' && e.target.files[0]) { const r = new FileReader(); r.onload = () => { const im = new Image(); im.onload = () => { DIB.img = im; DIB.fondoTipo = 'foto'; pintarDib(); }; im.src = r.result; }; r.readAsDataURL(e.target.files[0]); e.target.value = ''; } });
 document.addEventListener('keydown', e => { if (e.target.id === 'cap_t' && e.key === 'Enter') { e.preventDefault(); capturaRapida(); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarE') { st.qe = el.value; clearTimeout(H.qeT); H.qeT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarE"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarP') { st.q = el.value; clearTimeout(H.qT); H.qT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarP"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
