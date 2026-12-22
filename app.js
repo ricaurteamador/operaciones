@@ -203,7 +203,7 @@ function despDia(f, fest, j) {
   const horas = []; for (let m = r0; m <= r1; m += 60) horas.push(m);
   const recs = recursos().filter(r => st.herr || r.tipo !== 'herramienta');
   const sinRec = acts.filter(a => !(a.recursos || []).length);
-  const jor = j ? `<div class="jor" style="left:${pos(toMin(j[0]))};width:calc(${pos(toMin(j[1]))} - ${pos(toMin(j[0]))})"></div>` : '';
+  const jor = j ? `<div class="jor-b" style="left:${pos(toMin(j[0]))};width:calc(${pos(toMin(j[1]))} - ${pos(toMin(j[0]))})"></div>` : '';
   const ahora = f === hoy() && ahoraMin() > r0 && ahoraMin() < r1 ? `<div class="ahora" style="left:${pos(ahoraMin())}"></div>` : '';
   const fila = (id, nombre, tipo, lista) => `<div class="fila"><div class="rot ${tipo}">${esc(nombre)}</div><div class="pista" data-on="pista" data-arg="${id}" data-r0="${r0}" data-span="${span}" data-fecha="${f}">${jor}${ahora}${lista.map(a => { const [s, e] = L.rangoAct(a); const c = L.conflictos(a, acts).length; return `<div class="blk t-${a.tipo}${a.estado === 'provisional' ? ' prov' : ''}${c ? ' cruce' : ''}${a.estado === 'hecha' ? ' hecha' : ''}" style="left:${pos(s)};width:calc(${pos(e)} - ${pos(s)} - 3px)" data-on="editAct" data-arg="${a.id}" title="${esc(a.titulo)}"><b>${esc(a.titulo)}</b><span>${fmt12(fromMin(s))}–${fmt12(fromMin(e))}${a.clienteSigla ? ' · ' + esc(a.clienteSigla) : ''}</span></div>`; }).join('')}</div></div>`;
   let grupo = '', html = '';
