@@ -89,15 +89,15 @@ function render() {
   if (fase === 'login') return vLogin();
   if (fase === 'noaut') return vNoAut();
   const tabs = esAdmin()
-    ? [['hoy', 'Hoy', 'sun'], ['agenda', 'Agenda', 'cal'], ['proyectos', 'Proyectos', 'box'], ['calendario', 'Calendario Proyectos', 'cal'], ['programacion', 'Planeador', 'send'], ['despacho', 'En ejecución', 'grid'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Operación', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['ajustes', 'Ajustes', 'gear']]
+    ? [['hoy', 'Mi día', 'sun'], ['agenda', 'Agenda', 'cal'], ['proyectos', 'Proyectos', 'box'], ['calendario', 'Calendario Proyectos', 'cal'], ['programacion', 'Planeador', 'send'], ['despacho', 'En ejecución', 'grid'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Operación', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['ajustes', 'Ajustes', 'gear']]
     : [['proyectos', 'Mis proyectos', 'box'], ['maletas', 'Maletas', 'case'], ['programacion', 'Programación', 'send']];
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente').length;
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').length;
   $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') || (k === 'empresas' && esAdmin() && st.vista === 'maletas') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
   const nNov = esAdmin() ? novedadesSinVer().length : 0;
   $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
   $('#demo').hidden = S.modo !== 'demo';
   $('#fab').hidden = !esAdmin();
-  const V = { hoy: vHoy, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
+  const V = { hoy: vMiDia, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
   const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
@@ -127,7 +127,7 @@ function vNoAut() {
 /* ================= HOY ================= */
 function alertas() {
   const out = [], h = ahoraMin(), t = hoy();
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente');
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
   if (pend.length) {
     const viejos = pend.filter(b => (Date.now() - new Date(b.creado)) > 864e5).length;
     const nivel = h >= 13 * 60 + 30 ? 'mal' : h >= 12 * 60 || viejos ? 'warn' : 'info';
@@ -228,6 +228,105 @@ function despSemana() {
 }
 
 /* ================= CALENDARIO ================= */
+/* ================= MI DÍA (centro de mando) =================
+   Captura rápida en lenguaje natural · tareas con prioridad · día en bloques de tiempo · bandeja de entrada. */
+const sinTildes = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function parseCaptura(txt) {
+  let t = ' ' + (txt || '') + ' ', out = { prioridad: 0, personas: [], tipo: '', fecha: '', inicio: '', cliente: '' };
+  t = t.replace(/\s!(alta|1|urgente)\b/i, () => { out.prioridad = 1; return ' '; }).replace(/\s!(media|2)\b/i, () => { out.prioridad = 2; return ' '; }).replace(/\s!(baja|3)\b/i, () => { out.prioridad = 3; return ' '; });
+  t = t.replace(/\s#([\wáéíóúñ]+)/gi, (m, w) => { const k = Object.keys(L.TIPOS_ACT).find(x => sinTildes(x).startsWith(sinTildes(w)) || sinTildes(L.TIPOS_ACT[x]).startsWith(sinTildes(w))); if (k) out.tipo = k; return ' '; });
+  t = t.replace(/\s@([\wáéíóúñ.]+)/gi, (m, w) => { const u = usuarios().find(x => sinTildes(x.nombre || x.id).split(/\s+/).some(p => p.startsWith(sinTildes(w)))); if (u) out.personas.push(u.id); else if (/^(yo|cesar)/i.test(sinTildes(w))) out.yo = true; return ' '; });
+  const base = new Date(), dias = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+  t = t.replace(/\s(pasado manana|manana|hoy)\b/i, (m, w) => { const k = sinTildes(w); out.fecha = ymd(addDays(base, k === 'hoy' ? 0 : k === 'manana' ? 1 : 2)); return ' '; });
+  if (!out.fecha) t = t.replace(/\s(?:el\s)?(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i, (m, w) => { const n = dias.indexOf(sinTildes(w)); let k = (n - base.getDay() + 7) % 7 || 7; out.fecha = ymd(addDays(base, k)); return ' '; });
+  if (!out.fecha) t = t.replace(/\s(\d{1,2})\/(\d{1,2})\b/, (m, d, mo) => { let y = base.getFullYear(); const f = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`; out.fecha = f < hoy() ? `${y + 1}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` : f; return ' '; });
+  t = t.replace(/\s(?:a las\s)?(\d{1,2})(?::(\d{2}))?\s?(am|pm|a\.m\.|p\.m\.)(?=\s)/i, (m, h, mi, ap) => { h = Number(h) % 12 + (/p/i.test(ap) ? 12 : 0); out.inicio = String(h).padStart(2, '0') + ':' + (mi || '00'); return ' '; });
+  if (!out.inicio) t = t.replace(/\s(?:a las\s)?([01]?\d|2[0-3]):([0-5]\d)(?=\s)/, (m, h, mi) => { out.inicio = String(h).padStart(2, '0') + ':' + mi; return ' '; });
+  const cl = clientes(); t = t.replace(/\s([A-Z][A-Z0-9]{1,9})(?=\s)/g, (m, w) => { if (!out.cliente && cl[w]) { out.cliente = w; } return m; });
+  out.texto = t.replace(/\s+/g, ' ').trim();
+  if (out.inicio && !out.fecha) out.fecha = hoy();
+  return out;
+}
+function chipsCaptura(p) {
+  if (!p.texto && !p.fecha && !p.inicio) return '<span class="small muted">Ej.: Reunión con QFC mañana 9am @Carlos #visita !alta</span>';
+  const c = [];
+  c.push(p.inicio ? `<span class="cp ag">Agendar · ${fechaCorta(p.fecha)} ${fmt12(p.inicio)}</span>` : p.fecha ? `<span class="cp ta">Tarea · ${fechaCorta(p.fecha)}</span>` : '<span class="cp">A la bandeja</span>');
+  if (p.tipo) c.push(`<span class="cp">${esc(L.TIPOS_ACT[p.tipo])}</span>`);
+  if (p.cliente) c.push(`<span class="cp">${esc(cliNombre(p.cliente))}</span>`);
+  p.personas.forEach(e => c.push(`<span class="cp">${esc(persona(e))}</span>`));
+  if (p.prioridad) c.push(`<span class="cp p${p.prioridad}">P${p.prioridad}</span>`);
+  return c.join('');
+}
+async function capturaRapida() {
+  const el = $('#cap_t'), txt = (el ? el.value : '').trim(); if (!txt) return;
+  const p = parseCaptura(txt); st.cap = ''; if (el) el.value = '';
+  if (p.inicio) {
+    const fin = Math.min(L.toMin(p.inicio) + 60, 23 * 60 + 59), ff = String(Math.floor(fin / 60)).padStart(2, '0') + ':' + String(fin % 60).padStart(2, '0');
+    return editAct(null, { titulo: p.texto, fecha: p.fecha, inicio: p.inicio, fin: ff, jornadaCompleta: false, tipo: p.tipo || 'reunion', personas: p.personas, recursos: ['yo'], clienteSigla: p.cliente, instrucciones: p.texto });
+  }
+  const o = { id: uid('bd'), texto: p.texto || txt, solicitante: 'personal', clienteSigla: p.cliente, estado: 'pendiente', canal: 'nota', creado: new Date().toISOString(), creadoPor: S.email, prioridad: p.prioridad || 2 };
+  if (p.fecha) Object.assign(o, { clase: 'tarea', fecha: p.fecha });
+  await seguro(() => guardar('bandeja', o), p.fecha ? 'Tarea agregada para ' + fechaCorta(p.fecha) : 'Guardado en la bandeja');
+}
+function aProyecto(id) {
+  const b = S.data.bandeja.get(id); if (!b) return;
+  openModal(`<h2>Pasar a un proyecto</h2><p class="small muted">${esc(b.texto)}</p><label for="ap_p">Proyecto</label><select id="ap_p">${arr('proyectos').filter(p => p.estado === 'activo').sort((x, y) => x.codigo.localeCompare(y.codigo)).map(p => `<option value="${p.id}">${esc(p.codigo)} · ${esc(p.descripcion || p.tipo)}</option>`).join('')}</select>
+  <label class="chk"><input type="checkbox" id="ap_ck" checked> Agregarlo también al checklist del proyecto</label>
+  <div class="fila-btn"><span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarAProyecto" data-arg="${id}">Pasar</button></div>`);
+}
+async function guardarAProyecto(id) {
+  const b = S.data.bandeja.get(id), p = proy($('#ap_p').value); if (!b || !p) return;
+  const ck = $('#ap_ck').checked; closeModal();
+  await seguro(async () => {
+    if (ck) await actualizar('proyectos', p.id, { checklist: [...(p.checklist || []), { id: uid('ck'), texto: b.texto.slice(0, 200), hecho: false }] });
+    await actualizar('bandeja', id, { clase: 'tarea', proyectoId: p.id, fecha: b.fecha || hoy() });
+  }, 'Asignado a ' + p.codigo);
+}
+function bloquesDia(t) {
+  const acts = actsDia(t).filter(a => a.estado !== 'cancelada'), j = L.jornada(t) || ['06:30', '14:30'];
+  const rango = a => a.jornadaCompleta ? j : [a.inicio || j[0], a.fin || j[1]];
+  let ini = Math.min(L.toMin(j[0]), ...acts.map(a => L.toMin(rango(a)[0]))), fin = Math.max(L.toMin(j[1]), ...acts.map(a => L.toMin(rango(a)[1])));
+  ini = Math.floor(ini / 60) * 60; fin = Math.ceil(fin / 60) * 60; const tot = Math.max(fin - ini, 60);
+  const obras = acts.filter(a => a.tipo === 'obra'), ag = acts.filter(a => a.tipo !== 'obra'), nObra = Math.max(obras.length, 0), lanes = nObra + (ag.length ? 1 : 0) || 1;
+  const pos = (a, i) => { const [x, y] = rango(a).map(L.toMin); return `top:${((x - ini) / tot * 100).toFixed(2)}%;height:${Math.max((y - x) / tot * 100, 4).toFixed(2)}%;left:calc(${(i / lanes * 100).toFixed(2)}% + 2px);width:calc(${(100 / lanes).toFixed(2)}% - 4px)`; };
+  const blq = (a, i) => { const p = a.proyectoId && proy(a.proyectoId); return `<button class="bq t-${a.tipo}${a.estado === 'provisional' ? ' prov' : ''}${a.estado === 'hecha' ? ' hecha' : ''}" style="${pos(a, i)}" data-on="editAct" data-arg="${a.id}"><b>${esc(a.tipo === 'obra' ? eqCorto(a) + ' · ' + (p ? p.codigo : a.titulo) : a.titulo)}</b><span>${a.jornadaCompleta ? 'Jornada' : fmt12(a.inicio) + '–' + fmt12(a.fin)}${(a.personas || []).length ? ' · ' + esc((a.personas || []).map(e => persona(e).split(' ')[0]).join(', ')) : ''}</span></button>`; };
+  const horas = []; for (let m = ini; m <= fin; m += 60) horas.push(`<div class="bh" style="top:${((m - ini) / tot * 100).toFixed(2)}%"><span>${fmt12(String(m / 60).padStart(2, '0') + ':00').replace(':00', '')}</span></div>`);
+  const now = ahoraMin(), linea = t === hoy() && now >= ini && now <= fin ? `<div class="bnow" style="top:${((now - ini) / tot * 100).toFixed(2)}%"></div>` : '';
+  return `<div class="bloques" style="height:${Math.max(tot / 60 * 56, 420)}px">${horas.join('')}<div class="bcarril">${obras.map((a, i) => blq(a, i)).join('')}${ag.map(a => blq(a, nObra)).join('')}${linea}</div></div>`;
+}
+function vMiDia() {
+  const t = hoy(), d = new Date(), j = L.jornada(t), fest = L.esFestivo(t), h = d.getHours();
+  if (!arr('recursos').length && !arr('clientes').length) return vHoy();
+  const al = alertas(), bd = arr('bandeja');
+  const tareas = bd.filter(b => b.clase === 'tarea' && (b.fecha || t) <= t && (b.estado === 'pendiente' || (b.estado === 'hecho' && (b.hechoEn || '').slice(0, 10) === t))).sort((a, b) => (a.estado === 'hecho') - (b.estado === 'hecho') || (a.prioridad || 2) - (b.prioridad || 2));
+  const entrada = bd.filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').sort((a, b) => (b.creado || '').localeCompare(a.creado || ''));
+  const faltas = arr('eventos').filter(e => e.tipo === 'faltante' && Date.now() - Date.parse(e.ts) < 2 * 864e5).slice(0, 4);
+  const CAN = { nota: 'Nota', correo: 'Correo', whatsapp: 'WhatsApp', campo: 'Campo', voz: 'Voz' };
+  const equipos = recursos().filter(r => r.tipo === 'equipo' || r.tipo === 'vehiculo');
+  const pend = tareas.filter(x => x.estado === 'pendiente').length, mias = actsDia(t).filter(a => a.estado !== 'cancelada' && a.tipo !== 'obra').length, campo = actsDia(t).filter(a => a.tipo === 'obra' && a.estado !== 'cancelada').length;
+  return `<form class="captura" onsubmit="return false"><label for="cap_t" class="sr">Captura rápida</label><input id="cap_t" autocomplete="off" placeholder="Escribe y presiona Enter: Reunión con QFC mañana 9am @Carlos #visita !alta" value="${esc(st.cap || '')}"><button class="btn p" data-on="capturaRapida">Agregar</button><div id="cap_prev" class="cap-prev">${chipsCaptura(parseCaptura(st.cap || ''))}</div></form>
+  <div class="midia">
+    <div class="md-col">
+      <div class="md-hola"><div class="mono">${DIAS[d.getDay()]} ${d.getDate()} ${MESES[d.getMonth()].slice(0, 3)}${fest ? ' · Festivo' : j ? ' · ' + fmt12(j[0]) + '–' + fmt12(j[1]) : ''}</div><h1>${h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'}, ${esc(((S.user && S.user.displayName) || 'Cesar').split(' ')[0])}</h1><p class="muted small">${campo} trabajo(s) en campo · ${mias} de agenda · ${pend} tarea(s)</p></div>
+      <section class="card"><h2>Tareas de hoy <span class="small muted">${tareas.length - pend} de ${tareas.length}</span></h2>
+        ${tareas.length ? tareas.map(b => `<div class="tarea${b.estado === 'hecho' ? ' ok' : ''}"><label><input type="checkbox"${b.estado === 'hecho' ? ' checked' : ''} data-on="tareaHecha" data-arg="${b.id}"> <span>${esc(b.texto)}${b.proyectoId && proy(b.proyectoId) ? `<small>${esc(proy(b.proyectoId).codigo)}</small>` : b.fecha && b.fecha < t ? `<small class="txt-mal">Vencía ${fechaCorta(b.fecha)}</small>` : ''}</span></label><button class="prio p${b.prioridad || 2}" data-on="prioTarea" data-arg="${b.id}" aria-label="Cambiar prioridad">P${b.prioridad || 2}</button></div>`).join('') : '<p class="vacio">Sin tareas. Escribe arriba con una fecha (ej. "hoy") para crear una.</p>'}
+      </section>
+      <section class="card"><h2>Para decidir hoy</h2>${al.length ? al.map(([n, tx, hh, b]) => `<div class="dec ${n}"><span>${tx}</span><a class="lnk small" href="#${hh}">${b}</a></div>`).join('') : '<p class="vacio">Todo al día.</p>'}</section>
+    </div>
+    <section class="card md-centro"><h2>Bloques de hoy <span class="sp"></span><button class="btn s" data-on="nuevaAct">${icon('plus')} Agendar</button><a class="btn s" href="#despacho/${t}">En ejecución</a></h2>${bloquesDia(t)}</section>
+    <div class="md-col">
+      <section class="card"><h2>Bandeja de entrada <span class="small muted">${entrada.length} sin clasificar</span></h2>
+        ${entrada.length ? entrada.slice(0, 8).map(b => `<div class="ent"><div class="ent-m"><span class="can c-${b.canal || 'nota'}">${CAN[b.canal] || 'Nota'}</span>${tiempoRel(b.creado)}${b.clienteSigla ? ' · ' + esc(b.clienteSigla) : ''}</div><div class="ent-t">${esc(b.texto)}</div><div class="ent-b"><button class="btn s p" data-on="programarNota" data-arg="${b.id}">Agendar</button><button class="btn s" data-on="aTarea" data-arg="${b.id}">Tarea</button><button class="btn s" data-on="aProyecto" data-arg="${b.id}">A proyecto</button><button class="btn s" data-on="estadoNota" data-arg="${b.id}|descartado" aria-label="Descartar">✕</button></div></div>`).join('') : '<p class="vacio">Bandeja en cero.</p>'}
+        ${entrada.length > 8 ? `<div class="pie"><a class="lnk" href="#bandeja">Ver las ${entrada.length}</a></div>` : ''}
+        ${faltas.length ? `<h3>Reportes de campo</h3>${faltas.map(e => `<div class="ent"><div class="ent-m"><span class="can c-campo">Campo</span>${esc(e.nombre || '')} · ${tiempoRel(e.ts)}</div><div class="ent-t">${esc(e.codigo ? e.codigo + ': ' : '')}${esc(e.texto)}</div></div>`).join('')}` : ''}
+      </section>
+      <section class="card oscura"><h2>Equipos ahora</h2><div class="eq-g">${equipos.map(r => { const a = actsDia(t).filter(x => (x.recursos || []).includes(r.id) && x.estado !== 'cancelada'); const p = a[0] && a[0].proyectoId && proy(a[0].proyectoId); return `<div><b>${esc(r.nombre)}</b><span>${a.length ? esc(p ? p.codigo : a[0].titulo) + (a[0].personas && a[0].personas.length ? ' · ' + a[0].personas.length + ' pers.' : '') : '<em>Libre</em>'}</span></div>`; }).join('')}</div></section>
+      ${cardJornadaEquipo()}
+      <section class="card mini-ag"><h2>Agenda <a class="lnk small" href="#agenda/${t}">Abrir →</a></h2>${calAgenda(t.slice(0, 7), t, true)}</section>
+    </div>
+  </div>`;
+}
+
 /* ================= JORNADA LABORAL (inicio y fin con hora del servidor y ubicación) =================
    La ventana del día sale de la programación: si tiene un trabajo de 4 pm a 11 pm, esa es su jornada.
    Sin trabajos asignados aplica el horario normal (L–V 6:30–2:30, sáb 7–11). El tiempo después del fin solo
@@ -368,7 +467,7 @@ function calAgenda(mes, sel, mini) {
 }
 function vAgenda() {
   const f = st.agDia || hoy(), d = parseD(f), lista = actsDia(f).filter(esAgenda);
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente');
+  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
   return `<div class="barra"><div class="grupo"><button class="btn" data-on="agNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="agNav" data-arg="0">Hoy</button><button class="btn" data-on="agNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">Agenda · ${MESES[d.getMonth()]} ${d.getFullYear()}</h1><span class="sp"></span><button class="btn p" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar</button></div>
   <div class="ag-wrap">${calAgenda(f.slice(0, 7), f)}
   <div><section class="card"><h2>${fechaLarga(f)}</h2>${lista.length ? `<div class="linea">${lista.map(itemLinea).join('')}</div>` : '<p class="vacio">Nada agendado este día.</p>'}<div class="pie"><button class="btn s" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar en este día</button></div></section>
@@ -1372,7 +1471,9 @@ const H = {
   celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
   despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
   despModo: m => { st.modoDesp = m; render(); },
-  irAg: f => ir('agenda/' + f), iniciarJor: () => marcarJor('inicio'), finalizarJor: () => marcarJor('fin'), pedirExtra: () => pedirExtra(), autorizarExtra: k => autorizarExtra(k), reintentarUbi: () => { JOR.err = null; vigilarUbi(true); render(); }, verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
+  irAg: f => ir('agenda/' + f), capInput: (v) => { st.cap = v; const el = $('#cap_prev'); if (el) el.innerHTML = chipsCaptura(parseCaptura(v)); }, capturaRapida: () => capturaRapida(), tareaHecha: id => { const b = S.data.bandeja.get(id); if (b) seguro(() => actualizar('bandeja', id, { estado: b.estado === 'hecho' ? 'pendiente' : 'hecho', hechoEn: new Date().toISOString() })); },
+  aTarea: id => seguro(() => actualizar('bandeja', id, { clase: 'tarea', fecha: hoy(), prioridad: (S.data.bandeja.get(id) || {}).prioridad || 2 }), 'Pasó a tus tareas de hoy'),
+  aProyecto: id => aProyecto(id), guardarAProyecto: id => guardarAProyecto(id), prioTarea: id => { const b = S.data.bandeja.get(id); if (b) actualizar('bandeja', id, { prioridad: ((b.prioridad || 2) % 3) + 1 }).catch(() => {}); }, iniciarJor: () => marcarJor('inicio'), finalizarJor: () => marcarJor('fin'), pedirExtra: () => pedirExtra(), autorizarExtra: k => autorizarExtra(k), reintentarUbi: () => { JOR.err = null; vigilarUbi(true); render(); }, verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
   irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
   mesNav: n => { const [y, m] = st.mes.split('-').map(Number); st.mes = n === '0' ? mesStr(new Date()) : mesStr(new Date(y, m - 1 + Number(n), 1)); ir('calendario/' + st.mes); },
   programarNota: id => { const b = S.data.bandeja.get(id); editAct(null, { titulo: b.texto.slice(0, 80), notas: b.texto, clienteSigla: b.clienteSigla, bandejaId: id, fecha: hoy() }); },
@@ -1422,6 +1523,8 @@ const CH = {
 };
 document.addEventListener('click', e => { const el = e.target.closest('[data-on]'); if (!el || !el.dataset.on) return; const fn = H[el.dataset.on]; if (!fn) return; if (el.tagName === 'A' && !el.getAttribute('href')) e.preventDefault(); fn(el.dataset.arg, el, e); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el.dataset.arg, el, e); });
+document.addEventListener('input', e => { if (e.target.id === 'cap_t') H.capInput(e.target.value); });
+document.addEventListener('keydown', e => { if (e.target.id === 'cap_t' && e.key === 'Enter') { e.preventDefault(); capturaRapida(); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarE') { st.qe = el.value; clearTimeout(H.qeT); H.qeT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarE"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarP') { st.q = el.value; clearTimeout(H.qT); H.qT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarP"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 $('#fab').addEventListener('click', () => {
