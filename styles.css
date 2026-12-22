@@ -114,7 +114,7 @@ label small{font-weight:400}
 .pista.horas{min-height:30px;cursor:default;background:none}
 .pista.horas span:first-child{transform:none;padding-left:4px}.pista.horas span:last-child{transform:translateX(-100%);padding-right:4px}
 .pista.horas span{position:absolute;top:8px;transform:translateX(-50%);font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
-.jor{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--pri) 5%,transparent);pointer-events:auto}
+.jor-b{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--pri) 5%,transparent);pointer-events:auto}
 .ahora{position:absolute;top:0;bottom:0;width:2px;background:var(--mal);z-index:4}
 .blk{position:absolute;top:4px;bottom:4px;border-radius:3px;border-left:3px solid var(--c);background:color-mix(in srgb,var(--c) 16%,var(--card));padding:3px 6px;font-size:12px;line-height:1.25;overflow:hidden;cursor:pointer;z-index:3;display:flex;flex-direction:column;justify-content:center}
 .blk b,.blk span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.blk span{color:var(--muted);font-size:11px}
