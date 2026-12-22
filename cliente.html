@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Informe de avance · IPSUPPORT</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f4f4f1;color:#1b1c20;font-family:'IBM Plex Sans',system-ui,sans-serif;line-height:1.5}
+.hoja{max-width:900px;margin:24px auto;background:#fff;border:1px solid #e2e2dc;border-radius:10px;padding:36px 44px;box-sizing:border-box}
+.emp{font-family:'IBM Plex Mono',monospace;font-weight:600;letter-spacing:.1em;font-size:12px;color:#2E36B0}
+.cab{display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #2E36B0;padding-bottom:14px;margin-bottom:20px}
+h1{margin:6px 0 0;font-size:26px;line-height:1.25}h2{font-size:16px;margin:22px 0 6px}
+.meta{font-size:13px;color:#4a4b53;text-align:right}
+.av{display:flex;flex-wrap:wrap;gap:20px;align-items:center}
+.circ{width:110px;height:110px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}
+.circ b{width:84px;height:84px;border-radius:50%;background:#fff;display:grid;place-items:center;font-size:24px}
+.et{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;font-size:13px}
+.et div{border-radius:6px;padding:8px 10px;background:#f0f0ec;color:#4a4b53}.et .hecho{background:#e3f6ea;color:#1f6b3b}
+.txt{white-space:pre-line;font-size:15px}
+.fotos{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.fotos img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;border:1px solid #e2e2dc}
+.pie{margin-top:28px;font-size:12px;color:#5f6068;border-top:1px solid #eee;padding-top:10px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+button{font:inherit;font-size:13px;padding:8px 12px;border-radius:6px;border:1px solid #d6d6cf;background:#fff;cursor:pointer}
+@media (max-width:600px){.hoja{margin:0;border-radius:0;padding:22px 18px}.meta{text-align:left}}
+@media print{body{background:#fff}.hoja{border:0;margin:0;max-width:none}button{display:none}}
+</style>
+</head>
+<body>
+<main id="app" class="hoja"><p>Cargando informe…</p></main>
+<script type="module">
+import { CONFIG } from './config.js';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fecha = f => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+const token = new URLSearchParams(location.search).get('t') || '';
+async function cargar() {
+  if (!/^[a-z0-9]{10,40}$/.test(token)) return error('Este enlace no es válido.');
+  try {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${CONFIG.firebase.projectId}/databases/(default)/documents/publico/${token}?key=${CONFIG.firebase.apiKey}`, { cache: 'no-store' });
+    if (!r.ok) return error('Este enlace ya no está activo.');
+    const d = JSON.parse((await r.json()).fields.json.stringValue);
+    if (d.tipo !== 'cliente') return error('Este enlace no es un informe.');
+    pintar(d);
+  } catch (e) { error('No se pudo cargar el informe. Revisa tu conexión e intenta de nuevo.'); }
+}
+function error(t) { $('#app').innerHTML = `<p class="emp">SOPORTE Y TELECOMUNICACIONES IPSUPPORT S.A.S.</p><p>${esc(t)}</p>`; }
+function pintar(d) {
+  document.title = d.titulo + ' · IPSUPPORT';
+  $('#app').innerHTML = `<div class="cab"><div><div class="emp">${esc(d.empresa).toUpperCase()}</div><h1>${esc(d.titulo)}</h1></div><div class="meta">Cliente: ${esc(d.cliente)}<br>Proyecto: ${esc(d.codigo)}<br>Corte: ${fecha(d.corte)}</div></div>
+  ${d.avance != null ? `<div class="av"><div class="circ" style="background:conic-gradient(#2E36B0 0 ${d.avance}%,#e4e5ee ${d.avance}% 100%)"><b>${d.avance}%</b></div>${d.etapas.length ? `<div class="et">${d.etapas.map(e => `<div class="${e.estado === 'hecho' ? 'hecho' : ''}"><b>${esc(e.n)}</b><br>${e.estado === 'hecho' ? 'Completada' : 'Pendiente'}</div>`).join('')}</div>` : ''}</div>` : ''}
+  <h2>Trabajo realizado</h2><div class="txt">${esc(d.realizado)}</div>
+  ${d.proximos ? `<h2>Próximos pasos</h2><div class="txt">${esc(d.proximos)}</div>` : ''}
+  ${d.entrega ? `<h2>Fecha estimada de entrega</h2><div class="txt">${fecha(d.entrega)}</div>` : ''}
+  ${d.fotos && d.fotos.length ? `<h2>Registro fotográfico</h2><div class="fotos">${d.fotos.filter(f => /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f)).map((f, i) => `<img src="${f}" alt="Foto ${i + 1} del trabajo">`).join('')}</div>` : ''}
+  <div class="pie"><span>Soporte y Telecomunicaciones IPSUPPORT S.A.S.</span><button onclick="print()">Imprimir o guardar PDF</button></div>`;
+}
+cargar();
+</script>
+</body>
+</html>
