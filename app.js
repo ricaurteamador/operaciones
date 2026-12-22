@@ -6,7 +6,8 @@ const { ymd, parseD, addDays, hoy, toMin, fromMin, fmt12, esc, uid, fechaLarga, 
 /* ================= Utilidades ================= */
 const $ = s => document.querySelector(s);
 const arr = c => [...S.data[c].values()];
-const esAdmin = () => S.rol === 'admin';
+let verTec = (() => { try { return sessionStorage.getItem('ips-ver-tec') === '1'; } catch (e) { return false; } })();
+const esAdmin = () => S.rol === 'admin' && !verTec;
 const ORD = { persona: 0, equipo: 1, vehiculo: 2, herramienta: 3 };
 /* Orden: por tipo; dentro del tipo, por número del nombre (Equipo 1, 2, 3, 4…) y luego alfabético. Así un recurso nuevo cae en su lugar. */
 const numNombre = n => { const m = String(n || '').match(/(\d+)\s*$/); return m ? Number(m[1]) : null; };
@@ -94,7 +95,7 @@ function render() {
   const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').length;
   $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') || (k === 'empresas' && esAdmin() && st.vista === 'maletas') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
   const nNov = esAdmin() ? novedadesSinVer().length : 0;
-  $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span><button class="lnk" data-on="salirApp">Salir</button>`;
+  $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span>${S.rol === 'admin' ? `<button class="lnk" data-on="verComoTec">${verTec ? 'Volver a administrador' : 'Ver como técnico'}</button>` : ''}<button class="lnk" data-on="salirApp">Salir</button>`;
   $('#demo').hidden = S.modo !== 'demo';
   $('#fab').hidden = !esAdmin();
   const V = { hoy: vMiDia, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
@@ -102,7 +103,7 @@ function render() {
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
   document.querySelectorAll('#app input[id]:not([type=checkbox]):not([type=file]):not([type=date]),#app textarea[id]').forEach(el => { if (el.value) keep[el.id] = el.value; });
-  $('#app').innerHTML = bloqueoJor() || V();
+  $('#app').innerHTML = (verTec ? '<div class="aviso warn">Vista previa como técnico: así lo ven ellos, pero aquí aparecen todos los proyectos (cada técnico ve solo los suyos) y la jornada no se registra.</div>' : '') + (bloqueoJor() || V());
   for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && !el.value && $('#app').contains(el)) el.value = v; }
   if (foco) { const f = document.getElementById(foco); if (f) f.focus({ preventScroll: true }); }
   latido();
@@ -354,6 +355,7 @@ function sospechas() {
   return out;
 }
 function alertaAdmin(clave, texto, extra) { // una vez cada 30 min por tipo: queda en Novedades y llega por correo
+  if (verTec) return;
   const t = Date.now(); if (JOR.avisos[clave] && t - JOR.avisos[clave] < 30 * 60000) return; JOR.avisos[clave] = t;
   guardar('eventos', { id: uid('ev'), tipo: 'alerta', texto, clave, fecha: ymd(ahoraSrv()), por: S.email, nombre: persona(S.email), ts: new Date().toISOString(), ...(extra || {}) }).catch(() => {});
   drive('alerta', { asunto: 'IPSUPPORT · ' + persona(S.email) + ': ' + texto, texto: texto + (JOR.pos ? '\nUbicación: https://maps.google.com/?q=' + JOR.pos.lat + ',' + JOR.pos.lng : '') }).catch(() => {});
@@ -403,6 +405,7 @@ function cardJornada() {
     <div class="jor-chk"><span class="${JOR.pos ? 'ok' : 'mal'}">Ubicación: ${JOR.pos ? 'activa (±' + JOR.pos.acc + ' m)' : esc(JOR.err || 'buscando…')}</span><span class="${sos.length ? 'mal' : 'ok'}">Red y hora: ${sos.length ? esc(sos.join(' · ')) : 'correctas'}</span><span class="${navigator.onLine ? 'ok' : 'warn'}">${navigator.onLine ? 'En línea' : 'Sin señal: se guarda y se sube después'}</span></div></section>`;
 }
 async function marcarJor(accion) {
+  if (verTec) return toast('Vista previa: la jornada no se registra');
   await sincHora();
   const now = ahoraSrv(), f = ymd(now), h = hhmm(now), v = ventanaJor(S.email, f), e = jorEstado(f);
   if (!v) return toast('Hoy no tienes jornada programada', 'mal');
@@ -426,6 +429,7 @@ function jorCuenta(v, ini, fin, aut) { // horas que cuentan: dentro de la ventan
   return { horasNormales: Math.max(0, Math.round((b - a) / 6) / 10), horasExtra: Math.round(ex / 6) / 10, extraAutorizado: aut ? aut.hasta : '' };
 }
 function pedirExtra() {
+  if (verTec) return toast("Vista previa: no se envía la solicitud");
   const f = ymd(ahoraSrv()), e = jorEstado(f); e.pidioExtra = true; try { localStorage.setItem(claveJor(f), JSON.stringify(e)); } catch (x) {}
   guardar('eventos', { id: uid('ev'), tipo: 'extra', fecha: f, texto: 'solicita tiempo extra', por: S.email, nombre: persona(S.email), ts: ahoraSrv().toISOString() }).catch(() => {});
   drive('alerta', { asunto: 'IPSUPPORT · ' + persona(S.email) + ' solicita tiempo extra', texto: 'Entra a la app (Hoy → Jornada del equipo) para autorizarlo o negarlo.' }).catch(() => {});
@@ -1574,7 +1578,7 @@ function histMaleta(rid) {
 }
 
 const H = {
-  cerrar: closeModal, salirApp: () => salir(),
+  cerrar: closeModal, salirApp: () => salir(), verComoTec: () => { try { sessionStorage.setItem('ips-ver-tec', verTec ? '0' : '1'); } catch (e) {} location.hash = '#proyectos'; location.reload(); },
   entrarGoogle: () => entrar().catch(e => toast(e.code === 'auth/unauthorized-domain' ? 'Falta autorizar este dominio en Firebase (ver guía, paso 4).' : 'No se pudo iniciar sesión.', 'mal')),
   entrarDemoBtn: () => { const e = $('#demoMail').value.trim().toLowerCase(); if (!e) return; entrarDemo(e); fase = 'app'; leerHash(); render(); },
   sembrar: async () => {
