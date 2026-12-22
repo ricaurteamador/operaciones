@@ -146,6 +146,7 @@ function alertas() {
   }
   const vistos = new Set();
   for (let i = 0; i < 14; i++) { const f = ymd(addDays(new Date(), i)); for (const a of actsDia(f)) { const c = L.conflictos(a, actsDia(f)); if (c.length && !vistos.has(a.id)) { c.forEach(x => vistos.add(x.act.id)); vistos.add(a.id); out.push(['mal', `Cruce el ${fechaCorta(f)}: ${esc(a.titulo)} y ${esc(c[0].act.titulo)}.`, 'despacho/' + f, 'Resolver']); } } }
+  { const n = sugerencias(semanaDe(t).filter(f => f >= t)).length; if (n) out.push(['info', `El planeador tiene ${n} sugerencia(s) para revisar (equipos sin asignar o personal con novedad).`, 'programacion/' + t, 'Revisar']); }
   return out;
 }
 function vHoy() {
@@ -500,12 +501,52 @@ async function guardarNovPer() {
   verNovPer();
 }
 async function borrarNovPer(id) { await seguro(() => guardar('config', { id: 'personal', lista: ausencias().filter(x => x.id !== id) }), 'Novedad quitada'); verNovPer(); }
+/* ================= AUTOPLANIFICADOR (solo sugiere) ================= */
+const descartadas = () => { try { return JSON.parse(localStorage.getItem('ips-sug-desc') || '[]'); } catch (e) { return []; } };
+const semanaDe = f => { const d0 = parseD(f), lun = addDays(d0, -((d0.getDay() + 6) % 7)); return [0, 1, 2, 3, 4, 5].map(k => ymd(addDays(lun, k))); };
+function sugerencias(dias) {
+  if (!esAdmin()) return [];
+  const desc = new Set(descartadas()), out = [], todas = arr('actividades').filter(a => a.estado !== 'cancelada');
+  const obras = todas.filter(a => a.tipo === 'obra' && a.proyectoId && proy(a.proyectoId) && dias.includes(a.fecha)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const ocup = f => new Set(todas.filter(a => a.fecha === f).flatMap(a => a.personas || []));
+  const libres = (f, sin) => usuarios().filter(u => u.rol !== 'admin' && u.activo !== false && !ocup(f).has(u.id) && !ausente(u.id, f) && !(sin || []).includes(u.id));
+  const tomado = {}, propuesto = {}, toma = (f, rs) => { (tomado[f] = tomado[f] || new Set()); (rs || []).forEach(r => tomado[f].add(r)); };
+  const choca = (n, f) => L.conflictos(n, todas.filter(o => o.id !== n.id && o.fecha === f)).length > 0 || (n.recursos || []).some(r => tomado[f] && tomado[f].has(r));
+  for (const a of obras) {
+    const p = proy(a.proyectoId);
+    // 1) alguien con incapacidad, vacaciones o permiso: proponer reemplazo libre ese día
+    for (const e of (a.personas || []).filter(e => ausente(e, a.fecha))) {
+      const id = 'nov|' + a.id + '|' + e; if (desc.has(id)) continue;
+      const r = libres(a.fecha, a.personas)[0], au = ausente(e, a.fecha);
+      out.push({ id, aid: a.id, k: 'mal', tipo: 'CUBRIR NOVEDAD', tit: r ? `Cambiar a ${persona(e)} por ${r.nombre || r.id} en ${p.codigo} · ${fechaCorta(a.fecha)}` : `Quitar a ${persona(e)} de ${p.codigo} · ${fechaCorta(a.fecha)}`, por: `${persona(e)} tiene ${(AUS_T[au.tipo] || au.tipo).toLowerCase()}. ${r ? (r.nombre || r.id) + ' está libre ese día.' : 'No hay nadie libre ese día; el equipo queda con una persona menos.'}`, cambio: { personas: (a.personas || []).map(x => x === e ? (r ? r.id : null) : x).filter(Boolean) } });
+    }
+    // 2) día sin equipo: primero mantener el mismo equipo del proyecto; si no, un equipo libre
+    if (sinEquipo(a)) {
+      const id = 'eq|' + a.id; if (desc.has(id)) continue;
+      const ref = todas.filter(x => x.proyectoId === a.proyectoId && x.tipo === 'obra' && !sinEquipo(x) && x.id !== a.id).sort((x, y) => Math.abs(parseD(x.fecha) - parseD(a.fecha)) - Math.abs(parseD(y.fecha) - parseD(a.fecha)))[0];
+      const base = ref || propuesto[a.proyectoId];
+      if (base) { const ref = base; const n = { ...a, recursos: ref.recursos || [], personas: (ref.personas || []).filter(e => !ausente(e, a.fecha)), instrucciones: a.instrucciones || ref.instrucciones || '' }; if (!choca(n, a.fecha)) { out.push({ id, aid: a.id, k: 'ok', tipo: 'MISMO EQUIPO', tit: `${p.codigo} · ${fechaCorta(a.fecha)}: mismo equipo del ${fechaCorta(ref.fecha)} (${eqCorto(ref)})`, por: `Continuidad: ${resumenEq(n)}. Está libre ese día.`, cambio: { recursos: n.recursos, personas: n.personas, instrucciones: n.instrucciones } }); toma(a.fecha, n.recursos); continue; } }
+      const eq = recursos().filter(r => r.tipo === 'equipo').find(r => !todas.some(x => x.fecha === a.fecha && (x.recursos || []).includes(r.id)) && !(tomado[a.fecha] && tomado[a.fecha].has(r.id)));
+      if (eq) out.push({ id, aid: a.id, k: 'info', tipo: 'ASIGNAR', tit: `${p.codigo} · ${fechaCorta(a.fecha)}: asignar ${eq.nombre}`, por: `Es un equipo libre ese día. Luego ajustas el personal y las instrucciones.`, cambio: { recursos: [eq.id, ...(a.recursos || []).filter(r => recTipo(r) !== 'equipo')] } }); if (eq) { toma(a.fecha, [eq.id]); propuesto[a.proyectoId] = propuesto[a.proyectoId] || { recursos: [eq.id], personas: [], fecha: a.fecha }; }
+    }
+  }
+  return out;
+}
+async function aceptarSug(id, silencio) {
+  const f = (st.fecha || hoy()), x = sugerencias(semanaDe(f).filter(d => d >= hoy())).concat(sugerencias(semanaDe(hoy()))).find(s => s.id === id);
+  if (!x) return silencio ? null : toast('La sugerencia ya no aplica', 'mal');
+  const a = S.data.actividades.get(x.aid); if (!a) return;
+  const n = { ...a, ...x.cambio, auto: false }, ch = L.conflictos(n, arr('actividades').filter(o => o.id !== n.id && o.estado !== 'cancelada' && o.fecha === n.fecha));
+  if (ch.length) return toast('No se pudo: ' + ch.map(c => c.act.titulo).join(', ') + ' ocupa ese espacio', 'mal');
+  await seguro(() => guardar('actividades', n), silencio ? undefined : 'Sugerencia aplicada');
+}
+
 /* ================= PLANEADOR SEMANAL ================= */
 function planSemana(f) {
   const d0 = parseD(f), lun = addDays(d0, -((d0.getDay() + 6) % 7)), dias = [0, 1, 2, 3, 4, 5].map(k => ymd(addDays(lun, k)));
   const todas = arr('actividades').filter(a => a.estado !== 'cancelada' && a.proyectoId && dias.includes(a.fecha)), obras = todas.filter(a => !(a.auto && todas.some(o => o !== a && !o.auto && o.proyectoId === a.proyectoId && o.fecha === a.fecha)));
   const pids = [...new Set(obras.map(a => a.proyectoId))].filter(proy).sort((a, b) => proy(a).codigo.localeCompare(proy(b).codigo));
-  const sin = obras.filter(sinEquipo).length, nov = obras.filter(a => conAusencia(a).length).length;
+  const sin = obras.filter(sinEquipo).length, nov = obras.filter(a => conAusencia(a).length).length, sug = sugerencias(dias.filter(x => x >= hoy()));
   const eqs = recursos().filter(r => r.tipo === 'equipo'), libres = dias.map(x => L.esLaborable(x) ? eqs.filter(e => !actsDia(x).some(a => (a.recursos || []).includes(e.id))).length : null);
   return `<section class="card plan"><h2>Planeador semanal <span class="small muted">${fechaCorta(dias[0])} – ${fechaCorta(dias[5])}</span></h2>
   <div class="plan-res">${sin ? `<span class="tag warn">${sin} día(s) sin equipo</span>` : '<span class="tag ok">Todos los días con equipo</span>'}${nov ? `<span class="tag mal">${nov} día(s) con novedad de personal</span>` : ''}<button class="btn s" data-on="verNovPer">Novedades de personal</button></div>
@@ -513,6 +554,7 @@ function planSemana(f) {
   ${pids.map(pid => { const p = proy(pid); return `<tr><td><a class="lnk" href="#proyecto/${pid}"><b>${esc(p.codigo)}</b></a><div class="small muted">${esc(cliNombre(p.sigla))}</div></td>${dias.map(x => { const a = obras.find(o => o.proyectoId === pid && o.fecha === x); if (!a) return '<td></td>'; const nv = conAusencia(a); return `<td><button class="pc${sinEquipo(a) ? ' sin-eq' : ''}${nv.length ? ' nov' : ''}" data-on="editEquipo" data-arg="${a.id}" title="${esc(resumenEq(a))}${nv.length ? ' · Novedad: ' + esc(nv.join(', ')) : ''}">${sinEquipo(a) ? 'Asignar' : esc(eqCorto(a))}${(a.personas || []).length ? `<small>${(a.personas || []).length} pers.</small>` : ''}</button></td>`; }).join('')}</tr>`; }).join('')}
   <tr class="libres"><td class="small muted">Personal sin asignar</td>${dias.map(x => { if (!L.esLaborable(x)) return '<td class="small muted">—</td>'; const ocu = new Set(actsDia(x).filter(a => a.estado !== 'cancelada').flatMap(a => a.personas || [])), l = usuarios().filter(u => u.rol !== 'admin' && !ocu.has(u.id) && !ausente(u.id, x)); return `<td class="small${l.length ? ' txt-mal' : ' muted'}" title="${esc(l.map(u => u.nombre || u.id).join(', '))}">${l.length}</td>`; }).join('')}</tr>
   <tr class="libres"><td class="small muted">Equipos libres</td>${libres.map(n => `<td class="small muted">${n == null ? '—' : n}</td>`).join('')}</tr></table></div>` : '<p class="vacio">No hay días de proyecto esta semana. Pon fecha de inicio y días en cada proyecto.</p>'}
+  ${sug.length ? `<div class="sugs"><div class="sugs-h"><b>Sugerencias del planeador</b><span class="small muted">Solo propone: nada cambia hasta que aceptes.</span><span class="sp"></span>${sug.length > 1 ? `<button class="btn s p" data-on="aceptarTodas">Aceptar las ${sug.length}</button>` : ''}</div>${sug.map(x => `<div class="sug"><div><span class="sug-t ${x.k}">${x.tipo}</span><b>${esc(x.tit)}</b><div class="small muted">${esc(x.por)}</div></div><div class="fila-btn"><button class="btn s p" data-on="aceptarSug" data-arg="${esc(x.id)}">Aceptar</button><button class="btn s" data-on="editEquipo" data-arg="${x.aid}">Ajustar</button><button class="btn s" data-on="descartarSug" data-arg="${esc(x.id)}">Descartar</button></div></div>`).join('')}</div>` : ''}
   <p class="small muted">Proceso: 1) cada proyecto con fecha y días reserva su bloque · 2) aquí asignas el equipo (usa "aplicar a los días siguientes" para todo el proyecto) · 3) las novedades de personal se marcan solas · 4) revisa el día y publica.</p></section>`;
 }
 /* ================= PRODUCTIVIDAD ================= */
@@ -1471,7 +1513,7 @@ const H = {
   celdaSemana: (arg, el, ev) => { if (ev.target !== el) return; const [r, f] = arg.split('|'); editAct(null, { fecha: f, recursos: [r], jornadaCompleta: recTipo(r) === 'equipo' }); },
   despNav: n => { st.fecha = n === '0' ? hoy() : ymd(addDays(parseD(st.fecha), Number(n) * (st.modoDesp === 'semana' ? 7 : 1))); ir('despacho/' + st.fecha); },
   despModo: m => { st.modoDesp = m; render(); },
-  irAg: f => ir('agenda/' + f), capInput: (v) => { st.cap = v; const el = $('#cap_prev'); if (el) el.innerHTML = chipsCaptura(parseCaptura(v)); }, capturaRapida: () => capturaRapida(), tareaHecha: id => { const b = S.data.bandeja.get(id); if (b) seguro(() => actualizar('bandeja', id, { estado: b.estado === 'hecho' ? 'pendiente' : 'hecho', hechoEn: new Date().toISOString() })); },
+  irAg: f => ir('agenda/' + f), aceptarSug: id => aceptarSug(id), descartarSug: id => { const d = [...descartadas(), id]; try { localStorage.setItem('ips-sug-desc', JSON.stringify(d.slice(-200))); } catch (e) {} render(); }, aceptarTodas: async () => { for (const x of sugerencias(semanaDe(st.fecha || hoy()).filter(f => f >= hoy()))) await aceptarSug(x.id, true); toast('Sugerencias aplicadas'); }, capInput: (v) => { st.cap = v; const el = $('#cap_prev'); if (el) el.innerHTML = chipsCaptura(parseCaptura(v)); }, capturaRapida: () => capturaRapida(), tareaHecha: id => { const b = S.data.bandeja.get(id); if (b) seguro(() => actualizar('bandeja', id, { estado: b.estado === 'hecho' ? 'pendiente' : 'hecho', hechoEn: new Date().toISOString() })); },
   aTarea: id => seguro(() => actualizar('bandeja', id, { clase: 'tarea', fecha: hoy(), prioridad: (S.data.bandeja.get(id) || {}).prioridad || 2 }), 'Pasó a tus tareas de hoy'),
   aProyecto: id => aProyecto(id), guardarAProyecto: id => guardarAProyecto(id), prioTarea: id => { const b = S.data.bandeja.get(id); if (b) actualizar('bandeja', id, { prioridad: ((b.prioridad || 2) % 3) + 1 }).catch(() => {}); }, iniciarJor: () => marcarJor('inicio'), finalizarJor: () => marcarJor('fin'), pedirExtra: () => pedirExtra(), autorizarExtra: k => autorizarExtra(k), reintentarUbi: () => { JOR.err = null; vigilarUbi(true); render(); }, verNovPer: () => verNovPer(), guardarNovPer: () => guardarNovPer(), borrarNovPer: id => borrarNovPer(id), agNav: n => { const d = parseD(st.agDia || hoy()); st.agDia = n === '0' ? hoy() : ymd(new Date(d.getFullYear(), d.getMonth() + Number(n), 1)); ir('agenda/' + st.agDia); }, nuevaAg: f => editAct(null, { fecha: f || hoy() }),
   irDia: f => { closeModal(); st.modoDesp = 'dia'; ir('despacho/' + f); },
