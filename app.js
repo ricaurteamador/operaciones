@@ -6,6 +6,7 @@ const { ymd, parseD, addDays, hoy, toMin, fromMin, fmt12, esc, uid, fechaLarga, 
 /* ================= Utilidades ================= */
 const $ = s => document.querySelector(s);
 const arr = c => [...S.data[c].values()];
+const bandejaArr = () => arr('bandeja').filter(b => b.clase !== 'starlink'); // los servicios Starlink se guardan aparte (solo admin)
 let verTec = (() => { try { return sessionStorage.getItem('ips-ver-tec') === '1'; } catch (e) { return false; } })();
 const esAdmin = () => S.rol === 'admin' && !verTec;
 const ORD = { persona: 0, equipo: 1, vehiculo: 2, herramienta: 3 };
@@ -34,7 +35,7 @@ async function seguro(fn, okMsg) { try { await fn(); if (okMsg) toast(okMsg); } 
 const st = { vista: 'hoy', fecha: hoy(), modoDesp: 'dia', mes: mesStr(new Date()), proyecto: null, filtro: 'activos', tipoF: '', q: '', herr: true };
 function leerHash() {
   const [v, a] = (location.hash.replace('#', '') || '').split('/');
-  const permitidas = esAdmin() ? ['hoy', 'agenda', 'despacho', 'calendario', 'proyectos', 'proyecto', 'reporte', 'empresas', 'maletas', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'maletas', 'programacion'];
+  const permitidas = esAdmin() ? ['hoy', 'agenda', 'despacho', 'calendario', 'proyectos', 'proyecto', 'reporte', 'starlink', 'empresas', 'maletas', 'bandeja', 'programacion', 'ajustes'] : ['proyectos', 'proyecto', 'maletas', 'programacion'];
   st.vista = permitidas.includes(v) ? v : (esAdmin() ? 'hoy' : 'proyectos');
   if (st.vista === 'despacho' && a) st.fecha = a;
   if (st.vista === 'calendario' && a) st.mes = a;
@@ -90,15 +91,15 @@ function render() {
   if (fase === 'login') return vLogin();
   if (fase === 'noaut') return vNoAut();
   const tabs = esAdmin()
-    ? [['hoy', 'Mi día', 'sun'], ['agenda', 'Agenda', 'cal'], ['proyectos', 'Proyectos', 'box'], ['calendario', 'Calendario Proyectos', 'cal'], ['programacion', 'Planeador', 'send'], ['despacho', 'En ejecución', 'grid'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Operación', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['ajustes', 'Ajustes', 'gear']]
+    ? [['hoy', 'Mi día', 'sun'], ['agenda', 'Agenda', 'cal'], ['proyectos', 'Proyectos', 'box'], ['calendario', 'Calendario Proyectos', 'cal'], ['programacion', 'Planeador', 'send'], ['despacho', 'En ejecución', 'grid'], ['starlink', 'Starlink', 'grid'], ['reporte', 'Reporte', 'chart'], ['empresas', 'Operación', 'case'], ['bandeja', 'Bandeja', 'inbox'], ['ajustes', 'Ajustes', 'gear']]
     : [['proyectos', 'Mis proyectos', 'box'], ['maletas', 'Maletas', 'case'], ['programacion', 'Programación', 'send']];
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').length;
+  const pend = bandejaArr().filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').length;
   $('#nav').innerHTML = tabs.map(([k, t, i]) => `<a href="#${k}" class="${st.vista === k || (k === 'proyectos' && st.vista === 'proyecto') || (k === 'empresas' && esAdmin() && st.vista === 'maletas') ? 'on' : ''}">${icon(i)}<span>${t}</span>${k === 'bandeja' && pend ? `<b class="badge">${pend}</b>` : ''}</a>`).join('');
   const nNov = esAdmin() ? novedadesSinVer().length : 0;
   $('#usuario').innerHTML = `${esAdmin() ? `<button class="campana" data-on="verNovedades" aria-label="Novedades del equipo${nNov ? ': ' + nNov + ' sin ver' : ''}">${icon('bell')}${nNov ? `<b>${nNov > 99 ? '99+' : nNov}</b>` : ''}</button>` : ''}<span>${esc((S.data.usuarios.get(S.email) || {}).nombre || S.email)}</span>${S.rol === 'admin' ? `<button class="lnk" data-on="verComoTec">${verTec ? 'Volver a administrador' : 'Ver como técnico'}</button>` : ''}<button class="lnk" data-on="salirApp">Salir</button>`;
   $('#demo').hidden = S.modo !== 'demo';
   $('#fab').hidden = !esAdmin();
-  const V = { hoy: vMiDia, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
+  const V = { hoy: vMiDia, agenda: vAgenda, despacho: vDespacho, calendario: vCalendario, proyectos: vProyectos, proyecto: vProyecto, reporte: vReporte, starlink: vStarlink, empresas: () => subOp('empresas'), maletas: () => esAdmin() ? subOp('maletas') : vMaletas(), bandeja: vBandeja, programacion: vProgramacion, ajustes: vAjustes }[st.vista];
   const y = window.scrollY, tw = document.querySelector('.track-wrap'), sx = tw ? tw.scrollLeft : null;
   // Lo que se está escribiendo en la página no se pierde cuando llegan datos nuevos.
   const keep = {}, foco = document.activeElement && $('#app').contains(document.activeElement) ? document.activeElement.id : '';
@@ -128,7 +129,7 @@ function vNoAut() {
 /* ================= HOY ================= */
 function alertas() {
   const out = [], h = ahoraMin(), t = hoy();
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
+  const pend = bandejaArr().filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
   if (pend.length) {
     const viejos = pend.filter(b => (Date.now() - new Date(b.creado)) > 864e5).length;
     const nivel = h >= 13 * 60 + 30 ? 'mal' : h >= 12 * 60 || viejos ? 'warn' : 'info';
@@ -299,7 +300,7 @@ function bloquesDia(t) {
 function vMiDia() {
   const t = hoy(), d = new Date(), j = L.jornada(t), fest = L.esFestivo(t), h = d.getHours();
   if (!arr('recursos').length && !arr('clientes').length) return vHoy();
-  const al = alertas(), bd = arr('bandeja');
+  const al = alertas(), bd = bandejaArr();
   const tareas = bd.filter(b => b.clase === 'tarea' && (b.fecha || t) <= t && (b.estado === 'pendiente' || (b.estado === 'hecho' && (b.hechoEn || '').slice(0, 10) === t))).sort((a, b) => (a.estado === 'hecho') - (b.estado === 'hecho') || (a.prioridad || 2) - (b.prioridad || 2));
   const entrada = bd.filter(b => b.estado === 'pendiente' && b.clase !== 'tarea').sort((a, b) => (b.creado || '').localeCompare(a.creado || ''));
   const faltas = arr('eventos').filter(e => e.tipo === 'faltante' && Date.now() - Date.parse(e.ts) < 2 * 864e5).slice(0, 4);
@@ -472,7 +473,7 @@ function calAgenda(mes, sel, mini) {
 }
 function vAgenda() {
   const f = st.agDia || hoy(), d = parseD(f), lista = actsDia(f).filter(esAgenda);
-  const pend = arr('bandeja').filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
+  const pend = bandejaArr().filter(b => b.estado === 'pendiente' && b.clase !== 'tarea');
   return `<div class="barra"><div class="grupo"><button class="btn" data-on="agNav" data-arg="-1" aria-label="Mes anterior">‹</button><button class="btn" data-on="agNav" data-arg="0">Hoy</button><button class="btn" data-on="agNav" data-arg="1" aria-label="Mes siguiente">›</button></div><h1 class="tit-v">Agenda · ${MESES[d.getMonth()]} ${d.getFullYear()}</h1><span class="sp"></span><button class="btn p" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar</button></div>
   <div class="ag-wrap">${calAgenda(f.slice(0, 7), f)}
   <div><section class="card"><h2>${fechaLarga(f)}</h2>${lista.length ? `<div class="linea">${lista.map(itemLinea).join('')}</div>` : '<p class="vacio">Nada agendado este día.</p>'}<div class="pie"><button class="btn s" data-on="nuevaAg" data-arg="${f}">${icon('plus')} Agendar en este día</button></div></section>
@@ -863,7 +864,7 @@ async function guardarNota() {
   closeModal(); await seguro(() => guardar('bandeja', o), 'Guardado en la bandeja');
 }
 function vBandeja() {
-  const items = arr('bandeja').sort((a, b) => (a.creado || '').localeCompare(b.creado || ''));
+  const items = bandejaArr().sort((a, b) => (a.creado || '').localeCompare(b.creado || ''));
   const pend = items.filter(b => b.estado === 'pendiente'), hechos = items.filter(b => b.estado !== 'pendiente').reverse().slice(0, 25);
   return `<div class="barra"><h1 class="tit-v">Bandeja</h1><span class="sp"></span><button class="btn p" data-on="capturar">${icon('plus')} Nota rápida</button></div>
   <p class="muted small">Todo lo que te piden y aún no tiene fecha. Meta: bandeja en cero antes de la 1:30 pm.</p>
@@ -872,6 +873,72 @@ function vBandeja() {
   ${hechos.length ? `<h3>Recientes</h3>${hechos.map(b => `<div class="item-r"><span class="tag">${b.estado === 'programado' ? 'Programado' : b.estado === 'hecho' ? 'Hecho' : 'Descartado'}</span> ${esc(b.texto)} ${b.fechaProgramada ? `<a class="lnk" href="#despacho/${b.fechaProgramada}">${fechaCorta(b.fechaProgramada)}</a>` : ''}</div>`).join('')}` : ''}`;
 }
 
+/* ================= STARLINK: bitácora de servicios eventuales ================= */
+const SL_MIN = { Antioquia: 320000 }; // precio mínimo acordado; Cundinamarca sigue en negociación
+const SL_DEPTOS = ['Antioquia', 'Cundinamarca'];
+const SL_TIPOS = { instalacion: 'Instalación', reubicacion: 'Reubicación', soporte: 'Soporte / visita técnica', desinstalacion: 'Desinstalación', otro: 'Otro' };
+const SL_EST = { solicitado: 'Solicitado', programado: 'Programado', ejecutado: 'Ejecutado', facturado: 'Facturado', pagado: 'Pagado', cancelado: 'Cancelado' };
+const SL_COSTOS = [['cTransporte', 'Transporte / viáticos'], ['cMateriales', 'Materiales'], ['cTecnico', 'Pago técnico'], ['cOtros', 'Otros']];
+const pesos = n => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
+const slCosto = r => SL_COSTOS.reduce((t, [k]) => t + (Number(r[k]) || 0), 0);
+const slUtil = r => (Number(r.valor) || 0) - slCosto(r);
+const slCobra = r => ['ejecutado', 'facturado', 'pagado'].includes(r.estado);
+const servStar = () => arr('bandeja').filter(b => b.clase === 'starlink').sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.creado || '').localeCompare(a.creado || ''));
+function slFiltrados() {
+  return servStar().filter(r => (!st.slMes || (r.fecha || '').startsWith(st.slMes)) && (!st.slEst || r.estado === st.slEst) && (!st.slDep || r.depto === st.slDep));
+}
+function vStarlink() {
+  if (st.slMes === undefined) st.slMes = mesStr(new Date());
+  const todos = servStar(), L2 = slFiltrados(), cob = L2.filter(slCobra);
+  const meses = [...new Set(todos.map(r => (r.fecha || '').slice(0, 7)).filter(Boolean).concat(mesStr(new Date())))].sort().reverse();
+  const porCobrar = todos.filter(r => (r.estado === 'ejecutado' || r.estado === 'facturado') && (!st.slDep || r.depto === st.slDep)); // todos los meses
+  const bajo = L2.filter(r => SL_MIN[r.depto] && Number(r.valor) < SL_MIN[r.depto]);
+  const sel = (id, val, ops, todosTxt) => `<select id="${id}" data-sl="1"><option value="">${todosTxt}</option>${ops.map(([k, v]) => `<option value="${k}"${val === k ? ' selected' : ''}>${v}</option>`).join('')}</select>`;
+  return `<div class="barra"><h1 class="tit-v">Starlink</h1><span class="sp"></span><button class="btn" data-on="slCSV">Exportar</button><button class="btn p" data-on="editStar">${icon('plus')} Nuevo servicio</button></div>
+  <p class="muted small">Servicios eventuales. Precio mínimo en Antioquia: <b>${pesos(SL_MIN.Antioquia)}</b>. Cundinamarca: tarifa en negociación.</p>
+  <div class="sl-fil">${sel('sl_mes', st.slMes, meses.map(m => [m, MESES[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4)]), 'Todos los meses')}${sel('sl_est', st.slEst || '', Object.entries(SL_EST), 'Todos los estados')}${sel('sl_dep', st.slDep || '', SL_DEPTOS.map(d => [d, d]), 'Todos los departamentos')}</div>
+  <div class="kpis"><div><b>${L2.filter(r => r.estado !== 'cancelado').length}</b><span>Servicios</span></div><div><b>${pesos(cob.reduce((t, r) => t + (Number(r.valor) || 0), 0))}</b><span>Ingresos (ejecutados)</span></div><div><b>${pesos(cob.reduce((t, r) => t + slUtil(r), 0))}</b><span>Utilidad</span></div><div><b class="${porCobrar.length ? 'txt-mal' : ''}">${pesos(porCobrar.reduce((t, r) => t + (Number(r.valor) || 0), 0))}</b><span>Por cobrar · todo (${porCobrar.length})</span></div></div>
+  ${bajo.length ? `<div class="aviso warn">${bajo.length} servicio(s) por debajo del precio mínimo.</div>` : ''}
+  ${L2.length ? L2.map(r => `<button class="card sl-it" data-on="editStar" data-arg="${r.id}">
+    <div class="sl-a"><span class="tag ${r.estado === 'pagado' ? 'ok' : r.estado === 'cancelado' ? '' : r.estado === 'solicitado' ? 'warn' : ''}">${SL_EST[r.estado] || r.estado}</span><b>${esc(r.cliente || 'Sin cliente')}</b><span class="muted">${r.fecha ? fechaCorta(r.fecha) : 'Sin fecha'} · ${esc(r.municipio || '')}${r.municipio ? ', ' : ''}${esc(r.depto || '')}</span></div>
+    <div class="sl-b"><span>${SL_TIPOS[r.tipo] || ''}${r.tecnico ? ' · ' + esc(persona(r.tecnico)) : ''}${r.solicitante ? ' · pedido por ' + esc(r.solicitante) : ''}</span><span class="sp"></span><b class="${SL_MIN[r.depto] && Number(r.valor) < SL_MIN[r.depto] ? 'txt-mal' : ''}">${pesos(r.valor)}</b><small class="${slUtil(r) < 0 ? 'txt-mal' : 'muted'}">utilidad ${pesos(slUtil(r))}</small></div></button>`).join('') : '<p class="muted">No hay servicios con este filtro.</p>'}`;
+}
+function editStar(id) {
+  if (!esAdmin()) return;
+  const r = id ? { ...S.data.bandeja.get(id) } : { fecha: hoy(), depto: 'Antioquia', tipo: 'instalacion', estado: 'solicitado', valor: SL_MIN.Antioquia };
+  const opt = (o, v) => Object.entries(o).map(([k, t]) => `<option value="${k}"${v === k ? ' selected' : ''}>${t}</option>`).join('');
+  const tecs = usuarios();
+  openModal(`<h2>${id ? 'Servicio Starlink' : 'Nuevo servicio Starlink'}</h2>
+  <div class="f3"><div><label for="sl_fecha">Fecha del servicio</label><input type="date" id="sl_fecha" value="${r.fecha || ''}"></div><div><label for="sl_tipo">Tipo</label><select id="sl_tipo">${opt(SL_TIPOS, r.tipo)}</select></div><div><label for="sl_estado">Estado</label><select id="sl_estado">${opt(SL_EST, r.estado)}</select></div></div>
+  <div class="f2"><div><label for="sl_sol">Quién lo solicita</label><input id="sl_sol" value="${esc(r.solicitante || '')}" placeholder="Empresa o persona que envía el servicio"></div><div><label for="sl_cli">Cliente final</label><input id="sl_cli" value="${esc(r.cliente || '')}" placeholder="Nombre del cliente"></div></div>
+  <div class="f3"><div><label for="sl_tel">Teléfono</label><input id="sl_tel" type="tel" value="${esc(r.telefono || '')}"></div><div><label for="sl_mun">Municipio</label><input id="sl_mun" value="${esc(r.municipio || '')}" placeholder="Medellín, Rionegro…"></div><div><label for="sl_dep">Departamento</label><select id="sl_dep">${SL_DEPTOS.map(d => `<option${r.depto === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div></div>
+  <label for="sl_dir">Dirección / sitio</label><input id="sl_dir" value="${esc(r.direccion || '')}" placeholder="Dirección, vereda o finca">
+  <div class="f2"><div><label for="sl_tec">Técnico</label><select id="sl_tec"><option value="">Sin asignar</option>${tecs.map(u => `<option value="${u.id}"${r.tecnico === u.id ? ' selected' : ''}>${esc(u.nombre || u.id)}</option>`).join('')}</select></div><div><label for="sl_kit">Kit / serial Starlink</label><input id="sl_kit" value="${esc(r.kit || '')}" placeholder="Número de kit o serial"></div></div>
+  <div class="sl-dinero"><div><label for="sl_valor">Valor cobrado</label><input id="sl_valor" type="number" min="0" step="1000" value="${r.valor || ''}"><small id="sl_min" class="muted"></small></div>
+  ${SL_COSTOS.map(([k, t]) => `<div><label for="sl_${k}">${t}</label><input id="sl_${k}" type="number" min="0" step="1000" value="${r[k] || ''}"></div>`).join('')}
+  <div class="sl-ut"><span>Utilidad</span><b id="sl_ut"></b></div></div>
+  <div class="f2"><div><label for="sl_fac">N.º factura</label><input id="sl_fac" value="${esc(r.factura || '')}"></div><div><label for="sl_pago">Fecha de pago</label><input type="date" id="sl_pago" value="${r.fechaPago || ''}"></div></div>
+  <label for="sl_not">Notas</label><textarea id="sl_not" rows="3">${esc(r.notas || '')}</textarea>
+  ${r.fechaProgramada ? `<p class="muted small">En la agenda: <a class="lnk" href="#despacho/${r.fechaProgramada}">${fechaCorta(r.fechaProgramada)}</a></p>` : ''}
+  <div class="fila-btn">${id ? `<button class="btn d" data-on="borrarStar" data-arg="${id}">Eliminar</button>` : ''}${r.actividadId ? '' : `<button class="btn" data-on="agendarStar" data-arg="${id || ''}">${icon('cal')} Guardar y agendar</button>`}<span class="sp"></span><button class="btn" data-on="cerrar">Cancelar</button><button class="btn p" data-on="guardarStar" data-arg="${id || ''}">Guardar</button></div>`, true);
+  const calc = () => { if (!$('#sl_ut')) return; const v = slLeer(); $('#sl_ut').textContent = pesos(slUtil(v)); $('#sl_ut').className = slUtil(v) < 0 ? 'txt-mal' : ''; const m = SL_MIN[v.depto]; $('#sl_min').textContent = m ? (Number(v.valor) < m ? 'Por debajo del mínimo (' + pesos(m) + ')' : 'Mínimo ' + pesos(m)) : 'Tarifa en negociación'; $('#sl_min').className = m && Number(v.valor) < m ? 'txt-mal' : 'muted'; };
+  $('#hoja').oninput = $('#hoja').onchange = () => { if ($('#sl_ut')) calc(); }; calc();
+}
+function slLeer() {
+  const g = k => ($('#sl_' + k) || {}).value || '', n = k => Number(g(k)) || 0;
+  const o = { fecha: g('fecha'), tipo: g('tipo'), estado: g('estado'), solicitante: g('sol').trim(), cliente: g('cli').trim(), telefono: g('tel').trim(), municipio: g('mun').trim(), depto: g('dep'), direccion: g('dir').trim(), tecnico: g('tec'), kit: g('kit').trim(), valor: n('valor'), factura: g('fac').trim(), fechaPago: g('pago'), notas: g('not').trim() };
+  SL_COSTOS.forEach(([k]) => o[k] = n(k)); return o;
+}
+async function guardarStar(id) {
+  const v = slLeer();
+  if (!v.cliente) return toast('Escribe el cliente', 'mal');
+  if (!v.fecha) return toast('Pon la fecha del servicio', 'mal');
+  const m = SL_MIN[v.depto]; if (m && v.valor < m && v.estado !== 'cancelado') return toast('El valor no puede ser menor al mínimo de ' + pesos(m), 'mal');
+  if (v.estado === 'pagado' && !v.fechaPago) v.fechaPago = hoy();
+  const prev = id ? S.data.bandeja.get(id) : null;
+  const r = { ...(prev || { id: uid('sl'), creado: new Date().toISOString() }), ...v, clase: 'starlink', texto: 'Starlink · ' + v.cliente };
+  await guardar('bandeja', r); return r;
+}
 /* ================= PROYECTOS ================= */
 function avance(p) { const c = p.checklist || []; return c.length ? Math.round(c.filter(x => x.hecho).length / c.length * 100) : 0; }
 function etapaActual(p) { if (!(p.etapas || []).length) return 'Sin etapas'; const e = p.etapas.find(x => x.estado === 'pendiente'); return e ? e.n : 'Completado'; }
@@ -1578,7 +1645,14 @@ function histMaleta(rid) {
 }
 
 const H = {
-  cerrar: closeModal, salirApp: () => salir(), verComoTec: () => { try { sessionStorage.setItem('ips-ver-tec', verTec ? '0' : '1'); } catch (e) {} location.hash = '#proyectos'; location.reload(); },
+  cerrar: closeModal, salirApp: () => salir(),
+  editStar: id => editStar(id), borrarStar: id => { if (confirm('¿Eliminar este servicio Starlink?')) seguro(() => borrar('bandeja', id).then(closeModal), 'Servicio eliminado'); },
+  guardarStar: id => seguro(async () => { if (await guardarStar(id)) closeModal(); }),
+  agendarStar: id => seguro(async () => { const r = await guardarStar(id); if (!r) return; editAct(null, { titulo: 'Starlink · ' + (SL_TIPOS[r.tipo] || '') + ' · ' + r.cliente, lugar: [r.direccion, r.municipio, r.depto].filter(Boolean).join(', '), notas: [r.solicitante && 'Solicita: ' + r.solicitante, r.telefono && 'Tel: ' + r.telefono, r.kit && 'Kit: ' + r.kit, r.notas].filter(Boolean).join('\n'), fecha: r.fecha, tipo: 'visita', bandejaId: r.id }); }),
+  slCSV: () => { const f = slFiltrados(), cab = ['Fecha', 'Estado', 'Tipo', 'Solicita', 'Cliente', 'Teléfono', 'Municipio', 'Departamento', 'Dirección', 'Técnico', 'Kit', 'Valor', ...SL_COSTOS.map(c => c[1]), 'Utilidad', 'Factura', 'Fecha pago', 'Notas'];
+    const filas = f.map(r => [r.fecha, SL_EST[r.estado], SL_TIPOS[r.tipo], r.solicitante, r.cliente, r.telefono, r.municipio, r.depto, r.direccion, r.tecnico ? persona(r.tecnico) : '', r.kit, r.valor || 0, ...SL_COSTOS.map(c => r[c[0]] || 0), slUtil(r), r.factura, r.fechaPago, r.notas]);
+    const csv = '\ufeff' + [cab, ...filas].map(l => l.map(x => '"' + String(x ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'starlink-' + (st.slMes || 'todo') + '.csv'; a.click(); }, verComoTec: () => { try { sessionStorage.setItem('ips-ver-tec', verTec ? '0' : '1'); } catch (e) {} location.hash = '#proyectos'; location.reload(); },
   entrarGoogle: () => entrar().catch(e => toast(e.code === 'auth/unauthorized-domain' ? 'Falta autorizar este dominio en Firebase (ver guía, paso 4).' : 'No se pudo iniciar sesión.', 'mal')),
   entrarDemoBtn: () => { const e = $('#demoMail').value.trim().toLowerCase(); if (!e) return; entrarDemo(e); fase = 'app'; leerHash(); render(); },
   sembrar: async () => {
@@ -1657,6 +1731,7 @@ const CH = {
 document.addEventListener('click', e => { const el = e.target.closest('[data-on]'); if (!el || !el.dataset.on) return; const fn = H[el.dataset.on]; if (!fn) return; if (el.tagName === 'A' && !el.getAttribute('href')) e.preventDefault(); fn(el.dataset.arg, el, e); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); if (el && CH[el.dataset.change]) CH[el.dataset.change](el.dataset.arg, el, e); });
 document.addEventListener('input', e => { if (e.target.id === 'cap_t') H.capInput(e.target.value); });
+document.addEventListener('change', e => { const k = { sl_mes: 'slMes', sl_est: 'slEst', sl_dep: 'slDep' }[e.target.id]; if (k) { st[k] = e.target.value; render(); } });
 document.addEventListener('change', e => { if (e.target.id === 'dib_foto' && e.target.files[0]) { const r = new FileReader(); r.onload = () => { const im = new Image(); im.onload = () => { DIB.img = im; DIB.fondoTipo = 'foto'; pintarDib(); }; im.src = r.result; }; r.readAsDataURL(e.target.files[0]); e.target.value = ''; } });
 document.addEventListener('keydown', e => { if (e.target.id === 'cap_t' && e.key === 'Enter') { e.preventDefault(); capturaRapida(); } });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); if (el && el.dataset.input === 'buscarE') { st.qe = el.value; clearTimeout(H.qeT); H.qeT = setTimeout(() => { render(); const i = document.querySelector('[data-input="buscarE"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
